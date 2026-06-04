@@ -399,11 +399,13 @@ fn stdout_deadline_thread(pid: u32, timeout: Duration) {
 
 #[cfg(unix)]
 unsafe fn libc_kill_compat(pid: u32) {
-    extern "C" {
+    unsafe extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
     // SIGKILL = 9
-    let _ = kill(pid as i32, 9);
+    unsafe {
+        let _ = kill(pid as i32, 9);
+    }
 }
 
 fn classify_session(spec: &McpServerSpec, s: &Session) -> Vec<Finding> {

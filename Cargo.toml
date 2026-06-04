@@ -13,11 +13,10 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.7"
-edition = "2021"
+version = "0.2.0"
+edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/r3dlight/phantom"
-rust-version = "1.75"
 authors = ["r3dlight"]
 
 [workspace.dependencies]
