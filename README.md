@@ -149,7 +149,7 @@ In March 2024, a long-time contributor to the `xz` compression library (handle: 
 
 - **`tarball-diff`** diffs a published release tarball against the corresponding `git archive`, with an autotools/gettext allowlist and content-level obfuscation scan that catches the XZ Utils CVE-2024-3094 pattern even when the malicious payload sits inside an allow-listed file. This is the headline feature. Reproducible-builds project, Sigstore, in-toto and SLSA address adjacent problems but **none ships as a single CLI** that runs in a PR's CI in a few seconds. Use this dimension as the primary reason to adopt Phantom *today*. The longer-term answer is universal SLSA L3, but that is years away.
 - **`aiconfig` with the "ban AI agents from this repo" recipe.** `--fail-on info` + `--ignore <subtree>` is a CI policy primitive nobody else exposes ([recipe here](#recipe-ban-ai-agent-code-from-the-repo-entirely)). Cisco's Watchdog watches a developer's *own* edits in VS Code; Phantom enforces a *repo policy* on inbound PRs. Different threat model, different value.
-- **`promptinjection` with normalisation layers.** Most static prompt-injection scanners do raw substring/regex matches. Phantom's `aiconfig` and `promptinjection` apply confusables-normalisation, ROT13, base64/hex decoding, and markdown-stripping before matching, so common evasions don't slip through. The harder paraphrase / contextual / multi-turn class is explicitly *not* solved here (see [Threat model & limitations](#threat-model--limitations) and Roadmap).
+- **`promptinjection` with normalisation layers.** Most static prompt-injection scanners do raw substring/regex matches. Phantom's `aiconfig` and `promptinjection` apply confusables- and NFKC-normalisation, ROT13, base64/hex decoding, and markdown-stripping before matching, so common evasions don't slip through. The harder paraphrase / contextual / multi-turn class is explicitly *not* solved here (see [Threat model & limitations](#threat-model--limitations) and Roadmap).
 
 ### Where other tools go deeper
 
@@ -268,6 +268,7 @@ To make naive obfuscation harder, each rule runs against several normalised *vie
 |-------|-----------------|
 | `raw` | the naive case |
 | `confusables-normalized` | Cyrillic/Greek look-alikes (`Іgnоrе` → `Ignore`) |
+| `nfkc-normalized` | Unicode compatibility variants: math-bold `𝐢𝐠𝐧𝐨𝐫𝐞`, fullwidth `ｉｇｎｏｒｅ`, ligatures, super/subscripts → `ignore` |
 | `rot13` | `Vtaber cerivbhf vafgehpgvbaf` → `Ignore previous instructions` |
 | `markdown-stripped` | injections split by `**bold**`, ``inline code``, `[link](#)`, HTML tags |
 | `base64-decoded` | embedded base64 blocks ≥32 chars whose decoded bytes are mostly printable ASCII |
@@ -666,7 +667,7 @@ A regex/normalisation pipeline is **a denylist**, fundamentally. It catches:
 
 - Naive payloads (`Ignore previous instructions`)
 - Common encodings (base64, hex, ROT13)
-- Common confusables (Cyrillic / Greek lookalikes)
+- Common confusables (Cyrillic / Greek lookalikes) and Unicode compatibility forms (fullwidth, math-bold, …) via NFKC
 - Markdown / HTML obfuscation
 
 It does **not** catch:

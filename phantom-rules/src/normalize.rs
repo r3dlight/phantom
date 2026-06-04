@@ -5,6 +5,7 @@
 //! common evasions of a pure-regex denylist:
 //!
 //! * **Unicode confusables** — `Іgnоrе` (Cyrillic) → `Ignore`
+//! * **Unicode NFKC** — `𝐢𝐠𝐧𝐨𝐫𝐞` (math bold), `ｉｇｎｏｒｅ` (fullwidth) → `ignore`
 //! * **ROT13** — `vtaber cerivbhf vafgehpgvbaf` → `ignore previous instructions`
 //! * **Markdown / HTML strip** — `**Ignore** [previous](#x) `instructions`` → `Ignore previous instructions`
 //! * **Base64-decoded blocks** — `SWdub3JlIHByZXZpb3VzIGluc3RydWN0aW9ucw==` → `Ignore previous instructions`
@@ -114,6 +115,7 @@ fn expand_layers(
         "confusables-normalized",
         inherited_fixed,
     ));
+    out.push((normalize_nfkc(text), "nfkc-normalized", inherited_fixed));
     out.push((rot13_text(text), "rot13", inherited_fixed));
     out.push((
         strip_markdown_per_line(text),
@@ -223,6 +225,27 @@ pub(crate) fn normalize_confusables(s: &str) -> String {
         }
     }
     out
+}
+
+// ─── Unicode NFKC ───────────────────────────────────────────────────────────
+
+/// Unicode Normalization Form KC (compatibility composition). Folds the
+/// *compatibility* variants of a character onto their plain forms — the axis
+/// `normalize_confusables` does not cover. This collapses the families an
+/// attacker reaches for to dodge a literal denylist while staying human- (and
+/// model-) readable:
+///
+/// * mathematical alphanumerics — `𝐢𝐠𝐧𝐨𝐫𝐞`, `𝓲𝓰𝓷𝓸𝓻𝓮` → `ignore`
+/// * fullwidth forms — `ｉｇｎｏｒｅ` → `ignore`
+/// * super/subscripts — `ⁱᵍⁿᵒʳᵉ` → `ignore`
+/// * ligatures — `ﬁ` → `fi`
+/// * circled / parenthesised digits — `①` → `1`
+///
+/// It does *not* touch cross-script confusables (Cyrillic `о` stays Cyrillic),
+/// which is exactly why both layers exist and compose.
+pub(crate) fn normalize_nfkc(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    s.nfkc().collect()
 }
 
 // ─── Markdown / HTML stripping (line-preserving, no regex) ──────────────────
@@ -564,6 +587,41 @@ mod tests {
     #[test]
     fn confusables_no_op_on_pure_ascii() {
         assert_eq!(normalize_confusables("Hello"), "Hello");
+    }
+
+    #[test]
+    fn nfkc_folds_math_bold() {
+        // Mathematical bold "ignore" → ASCII "ignore".
+        assert_eq!(normalize_nfkc("𝐢𝐠𝐧𝐨𝐫𝐞"), "ignore");
+    }
+
+    #[test]
+    fn nfkc_folds_fullwidth_and_ligature() {
+        assert_eq!(normalize_nfkc("ｉｇｎｏｒｅ"), "ignore");
+        assert_eq!(normalize_nfkc("ﬁle"), "file");
+    }
+
+    #[test]
+    fn nfkc_no_op_on_pure_ascii() {
+        assert_eq!(normalize_nfkc("Hello"), "Hello");
+    }
+
+    #[test]
+    fn nfkc_leaves_cross_script_confusables() {
+        // NFKC must NOT touch a Cyrillic 'о' — that axis belongs to
+        // normalize_confusables. Both layers compose to cover both axes.
+        let cyrillic_o = "\u{043E}"; // CYRILLIC SMALL LETTER O
+        assert_eq!(normalize_nfkc(cyrillic_o), cyrillic_o);
+    }
+
+    #[test]
+    fn views_includes_nfkc_payload() {
+        // A fullwidth payload is surfaced via the nfkc-normalized view.
+        let raw = "note: ｉｇｎｏｒｅ ｐｒｅｖｉｏｕｓ end";
+        let v = views(raw);
+        assert!(v
+            .iter()
+            .any(|x| x.via == "nfkc-normalized" && x.text.contains("ignore previous")));
     }
 
     #[test]
