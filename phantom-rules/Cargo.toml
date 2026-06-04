@@ -8,3 +8,7 @@ repository.workspace = true
 [dependencies]
 phantom-core.workspace = true
 regex.workspace = true
+
+# `cfg(kani)` is set only by the Kani verifier; keep normal cargo builds quiet.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
