@@ -18,3 +18,8 @@
 .DS_Store
 *.swp
 *~
+
+# Empirical-validation harness — raw per-repo JSON results carry
+# user-local absolute paths. The committed artifact is the aggregated
+# report under docs/, not the raw outputs.
+/scripts/snapshot-validation/results/
