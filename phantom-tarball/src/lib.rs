@@ -294,9 +294,7 @@ pub fn diff(git_archive: &Path, release_tarball: &Path, opts: DiffOptions) -> Re
                 // file's existence finding was suppressed: an obfuscated
                 // payload inside an allowlisted gettext macro must surface
                 // even if the macro itself is Info or skipped.
-                if let Some(content) = &target_entry.head {
-                    findings.extend(scan_content_redflags(path, content, added_origin_tag));
-                }
+                findings.extend(scan_entry_content(path, target_entry, added_origin_tag));
             }
             Some(source_entry) => {
                 if source_entry.sha256 != target_entry.sha256 {
@@ -325,9 +323,7 @@ pub fn diff(git_archive: &Path, release_tarball: &Path, opts: DiffOptions) -> Re
                             }),
                         });
                     }
-                    if let Some(content) = &target_entry.head {
-                        findings.extend(scan_content_redflags(path, content, "modified"));
-                    }
+                    findings.extend(scan_entry_content(path, target_entry, "modified"));
                 }
             }
         }
@@ -369,16 +365,47 @@ pub fn diff(git_archive: &Path, release_tarball: &Path, opts: DiffOptions) -> Re
     Ok(findings)
 }
 
+/// Content scan of one target entry, plus a finding when the scan could only
+/// cover the first `CONTENT_SCAN_BYTES` of the file: a payload placed after
+/// that much padding would otherwise go unreported.
+fn scan_entry_content(path: &str, entry: &Entry, origin: &str) -> Vec<Finding> {
+    let Some(content) = &entry.head else {
+        return vec![];
+    };
+    let mut findings = scan_content_redflags(path, content, origin);
+    if entry.size > content.len() as u64 {
+        findings.push(Finding {
+            detector: DETECTOR.into(),
+            rule: "content-scan-truncated".into(),
+            severity: Severity::Medium,
+            title: format!("Build-system file only partly scanned: `{}`", path),
+            description: format!(
+                "`{}` is {} bytes; the obfuscation scan covers only the first {} bytes. \
+                 The rest of the file was not analysed — inspect it manually.",
+                path,
+                entry.size,
+                content.len()
+            ),
+            locations: vec![Location::path(path.to_string())],
+            evidence: json!({
+                "size": entry.size,
+                "scanned_bytes": content.len(),
+                "origin": origin,
+            }),
+        });
+    }
+    findings
+}
+
 /// Cheap regex-free content scanner for shell-obfuscation tells in build-system
 /// files. Each find is a HIGH finding; the goal is to catch the kind of
 /// payload XZ Utils embedded in `m4/build-to-host.m4` even when the file is on
 /// the gettext allowlist.
 fn scan_content_redflags(path: &str, content: &[u8], origin: &str) -> Vec<Finding> {
     let mut hits: Vec<&'static str> = vec![];
-    let text = match std::str::from_utf8(content) {
-        Ok(s) => s,
-        Err(_) => return vec![], // binary-ish: skip in v0.x
-    };
+    // Lossy on purpose: one stray non-UTF-8 byte must not switch the scan off.
+    let text = String::from_utf8_lossy(content);
+    let text = text.as_ref();
 
     let lc = text.to_ascii_lowercase();
     if lc.contains("eval ") && (lc.contains("| tr ") || lc.contains("|tr ")) {
@@ -1495,6 +1522,34 @@ mod tests {
 
         let benign = b"AC_DEFUN([gl_BUILD_TO_HOST], [\n  AC_REQUIRE([AC_CANONICAL_HOST])\n])\n";
         assert!(scan_content_redflags("m4/build-to-host.m4", benign, "release-only").is_empty());
+    }
+
+    #[test]
+    fn obfuscation_detected_despite_invalid_utf8() {
+        let xz_like = b"# caf\xe9\ngl_localedir_config='eval $cmd | tr -d \"\\r\" | sh'";
+        let findings = scan_content_redflags("m4/build-to-host.m4", xz_like, "release-only");
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule, "build-file-obfuscation");
+    }
+
+    #[test]
+    fn truncated_content_scan_is_reported() {
+        let e = Entry {
+            size: (CONTENT_SCAN_BYTES + 10) as u64,
+            sha256: [0u8; 32],
+            head: Some(vec![b'#'; CONTENT_SCAN_BYTES]),
+        };
+        let findings = scan_entry_content("m4/build-to-host.m4", &e, "release-only");
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule, "content-scan-truncated");
+        assert_eq!(findings[0].severity, Severity::Medium);
+
+        let whole = Entry {
+            size: 2,
+            sha256: [0u8; 32],
+            head: Some(b"#\n".to_vec()),
+        };
+        assert!(scan_entry_content("m4/x.m4", &whole, "release-only").is_empty());
     }
 
     #[test]

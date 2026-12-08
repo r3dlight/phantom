@@ -1,0 +1,30 @@
+# Curated list for empirical validation of `phantom snapshot` defaults.
+#
+# Format: TAB-separated. Columns: nickname url ref category note
+# - nickname: filename-safe id for the result file.
+# - url:      git clone URL.
+# - ref:      tag/branch to checkout, or "-" to use the default branch as-is.
+# - category: rough taxonomy used in the validation report.
+# - note:     one-line description and what we expect.
+#
+# Lines starting with `#` and blank lines are ignored.
+#
+# When choosing additions: prefer projects whose maintainer pattern we
+# already understand, so we can sanity-check whether the detector fires on
+# the expected contributor and stays quiet on the others. Avoid huge
+# monorepos for now — the harness uses blobless clones but full-history
+# git log is still proportional to commit count.
+
+# Rust crates with a heavy build.rs and a single dominant maintainer:
+serde	https://github.com/serde-rs/serde.git	v1.0.219	rust	dtolnay touches build.rs frequently; expected to stay below threshold or be cleanly explained
+tokio	https://github.com/tokio-rs/tokio.git	tokio-1.42.0	rust	multi-maintainer Rust project; nobody should fire
+
+# Autotools / build-system-heavy projects (the dominant historical false-positive class):
+gettext	https://git.savannah.gnu.org/git/gettext.git	v0.22.5	autotools	the prototypical autotools project; build maintainer must NOT fire
+libsodium	https://github.com/jedisct1/libsodium.git	1.0.20	autotools	single-maintainer crypto lib with heavy autotools
+
+# CMake-heavy:
+cmake	https://github.com/Kitware/CMake.git	v3.31.4	cmake	cmake itself — every commit touches CMakeLists.txt; build maintainer must NOT fire
+
+# Control / positive case — the XZ Utils repo (restored, read-only):
+xz	https://github.com/tukaani-project/xz.git	v5.6.0	autotools	JiaT75-era; expected to surface as anomalous in the relative regime

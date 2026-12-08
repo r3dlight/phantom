@@ -42,6 +42,86 @@ impl fmt::Display for Severity {
     }
 }
 
+/// Confirm that a scan root exists, so a mistyped path is a tool error
+/// instead of an empty (and therefore "clean") report.
+pub fn check_scan_root(root: &std::path::Path) -> std::io::Result<()> {
+    std::fs::metadata(root).map(|_| ()).map_err(|e| {
+        std::io::Error::new(e.kind(), format!("cannot scan `{}`: {}", root.display(), e))
+    })
+}
+
+/// Read a file as text without ever giving up on its encoding.
+///
+/// Returns the text and whether the decoding was lossy. UTF-16 with a BOM is
+/// decoded as such; any other byte sequence that is not valid UTF-8 is decoded
+/// with replacement characters. A detector can therefore still run its rules
+/// on a file an attacker made "unreadable" with a single stray byte.
+pub fn read_text_lossy(path: &std::path::Path) -> std::io::Result<(String, bool)> {
+    let bytes = std::fs::read(path)?;
+    let utf16 = |be: bool| {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|p| {
+                if be {
+                    u16::from_be_bytes([p[0], p[1]])
+                } else {
+                    u16::from_le_bytes([p[0], p[1]])
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return Ok((utf16(false), true));
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return Ok((utf16(true), true));
+    }
+    match String::from_utf8(bytes) {
+        Ok(s) => Ok((s, false)),
+        Err(e) => Ok((String::from_utf8_lossy(e.as_bytes()).into_owned(), true)),
+    }
+}
+
+/// Finding for a file a detector could not analyse normally. `rule` is one of
+/// `unreadable-file`, `walk-error` or `non-utf8-file`.
+pub fn coverage_finding(
+    detector: &str,
+    rule: &str,
+    path: impl Into<String>,
+    detail: impl fmt::Display,
+) -> Finding {
+    let path = path.into();
+    let (title, description) = match rule {
+        "non-utf8-file" => (
+            format!("File is not valid UTF-8: `{}`", path),
+            format!(
+                "`{}` is not valid UTF-8 ({}). The rules ran on a lossy decoding, so a match may \
+                 have been missed. An agent may still read this file; check why it is encoded \
+                 this way.",
+                path, detail
+            ),
+        ),
+        _ => (
+            format!("Not analysed: `{}`", path),
+            format!(
+                "`{}` could not be read ({}), so no rule ran on it. The report does not cover \
+                 this path.",
+                path, detail
+            ),
+        ),
+    };
+    Finding {
+        detector: detector.into(),
+        rule: rule.into(),
+        severity: Severity::Low,
+        title,
+        description,
+        locations: vec![Location::path(path)],
+        evidence: serde_json::Value::Null,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Location {
     pub path: String,
