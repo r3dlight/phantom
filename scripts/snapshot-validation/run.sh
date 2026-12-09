@@ -24,10 +24,11 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 REPOS_FILE="$HERE/repos.tsv"
 CACHE_DIR="$ROOT/target/snapshot-validation-cache"
+PIN_DIR="$ROOT/target/snapshot-validation-pinned"
 RESULTS_DIR="$HERE/results"
 PHANTOM_BIN="$ROOT/target/release/phantom"
 
-mkdir -p "$CACHE_DIR" "$RESULTS_DIR"
+mkdir -p "$CACHE_DIR" "$PIN_DIR" "$RESULTS_DIR"
 
 if [ ! -x "$PHANTOM_BIN" ]; then
     echo "Building phantom (release)…" >&2
@@ -76,32 +77,47 @@ process_repo() {
         echo "  cached"
     fi
 
+    # `phantom snapshot` reads every ref (`git log --all`), so checking the
+    # tag out is not enough: later branches and tags would still be counted
+    # and the figures would drift each time upstream moves. Build a second
+    # repository that holds nothing but the history reachable from `ref`.
+    local scan_dir="$repo_dir"
     if [ -n "$ref" ] && [ "$ref" != "-" ]; then
-        echo "  checkout $ref"
-        if ! git -C "$repo_dir" -c advice.detachedHead=false checkout --quiet "$ref"; then
-            echo "  ✗ checkout failed; skipping"
+        local pin_dir="$PIN_DIR/$nick"
+        rm -rf "$pin_dir"
+        if ! git init --quiet "$pin_dir" \
+            || ! git -C "$pin_dir" fetch --quiet --no-tags "$repo_dir" "$ref" \
+            || ! git -C "$pin_dir" update-ref refs/heads/pinned \
+                "$(git -C "$pin_dir" rev-parse 'FETCH_HEAD^{commit}')"
+        then
+            echo "  ✗ could not pin history at $ref; skipping"
             return 0
         fi
+        git -C "$pin_dir" symbolic-ref HEAD refs/heads/pinned
+        echo "  pinned at $ref ($(git -C "$pin_dir" rev-parse --short HEAD))"
+        scan_dir="$pin_dir"
     fi
 
     # We run BOTH modes so the aggregator can show the v0.1 absolute regime's
     # findings (the noisy baseline) next to the new auto regime's findings
     # (relative scoring + shape filter). That comparison is the validation.
+    local err_file
+    err_file="$(mktemp)"
     for mode in auto absolute; do
         local mode_file="$RESULTS_DIR/$nick.$mode.json"
         echo "  running phantom snapshot --mode $mode…"
         if ! "$PHANTOM_BIN" --format json --fail-on never \
-            snapshot "$repo_dir" --min-commits 10 --mode "$mode" \
-            > "$mode_file" 2>/tmp/phantom-snapshot-err.$$
+            snapshot "$scan_dir" --min-commits 10 --mode "$mode" \
+            > "$mode_file" 2>"$err_file"
         then
             echo "  ✗ snapshot failed:"
-            sed 's/^/      /' /tmp/phantom-snapshot-err.$$
+            sed 's/^/      /' "$err_file"
             rm -f "$mode_file"
         else
             echo "  ✓ $mode_file"
         fi
-        rm -f /tmp/phantom-snapshot-err.$$
     done
+    rm -f "$err_file"
     echo
 }
 

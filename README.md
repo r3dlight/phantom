@@ -80,6 +80,8 @@ phantom --version
 
 ### From source
 
+Requires Rust 1.88 or newer (`rust-version` in `Cargo.toml`; CI builds on it).
+
 ```sh
 git clone https://github.com/r3dlight/phantom.git
 cd phantom

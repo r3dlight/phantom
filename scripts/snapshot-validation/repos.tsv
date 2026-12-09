@@ -3,7 +3,9 @@
 # Format: TAB-separated. Columns: nickname url ref category note
 # - nickname: filename-safe id for the result file.
 # - url:      git clone URL.
-# - ref:      tag/branch to checkout, or "-" to use the default branch as-is.
+# - ref:      tag whose history is analysed (nothing newer is counted), or
+#             "-" to analyse every ref of the clone. Prefer a tag to a
+#             branch: a branch moves, and the figures with it.
 # - category: rough taxonomy used in the validation report.
 # - note:     one-line description and what we expect.
 #
@@ -12,8 +14,8 @@
 # When choosing additions: prefer projects whose maintainer pattern we
 # already understand, so we can sanity-check whether the detector fires on
 # the expected contributor and stays quiet on the others. Avoid huge
-# monorepos for now — the harness uses blobless clones but full-history
-# git log is still proportional to commit count.
+# monorepos for now — the harness makes full clones and full-history
+# git log is proportional to commit count.
 
 # Rust crates with a heavy build.rs and a single dominant maintainer:
 serde	https://github.com/serde-rs/serde.git	v1.0.219	rust	dtolnay touches build.rs frequently; expected to stay below threshold or be cleanly explained
@@ -21,7 +23,7 @@ tokio	https://github.com/tokio-rs/tokio.git	tokio-1.42.0	rust	multi-maintainer R
 
 # Autotools / build-system-heavy projects (the dominant historical false-positive class):
 gettext	https://git.savannah.gnu.org/git/gettext.git	v0.22.5	autotools	the prototypical autotools project; build maintainer must NOT fire
-libsodium	https://github.com/jedisct1/libsodium.git	1.0.20	autotools	single-maintainer crypto lib with heavy autotools
+libsodium	https://github.com/jedisct1/libsodium.git	1.0.20-RELEASE	autotools	single-maintainer crypto lib with heavy autotools
 
 # CMake-heavy:
 cmake	https://github.com/Kitware/CMake.git	v3.31.4	cmake	cmake itself — every commit touches CMakeLists.txt; build maintainer must NOT fire

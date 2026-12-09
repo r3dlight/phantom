@@ -7,6 +7,9 @@
 
 set -euo pipefail
 
+# Decimal points whatever the caller's locale (awk prints `19,8%` in fr_FR).
+export LC_NUMERIC=C
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 REPOS_FILE="$HERE/repos.tsv"
@@ -140,6 +143,18 @@ fi
 
 # Final report -----------------------------------------------------------
 
+# The Interpretation section is written by hand: keep the one already in the
+# report instead of overwriting it. Its figures are NOT refreshed by this
+# script — reread it against the new per-repo sections after each run.
+PLACEHOLDER='(Manual: read the per-repo sections above and write your conclusion here.)'
+interpretation="$PLACEHOLDER"
+if [ -f "$OUT_FILE" ]; then
+    kept="$(awk 'found { print } /^## Interpretation$/ { found = 1 }' "$OUT_FILE" | sed '1{/^$/d}')"
+    if [ -n "$kept" ]; then
+        interpretation="$kept"
+    fi
+fi
+
 cat > "$OUT_FILE" <<EOF
 # \`phantom snapshot\` — empirical validation
 
@@ -164,7 +179,7 @@ hiding signals that should fire?
 
 For each repository in [\`scripts/snapshot-validation/repos.tsv\`](../scripts/snapshot-validation/repos.tsv):
 
-1. Clone the repo (blobless) at the specified tag.
+1. Clone the repo (full clone) and check out the specified tag.
 2. Run \`phantom snapshot --mode auto\` (the v0.2 default).
 3. Run \`phantom snapshot --mode absolute\` (reproduces v0.1 thresholds:
    Medium ≥ 25 %, High ≥ 50 % build-attraction, no shape filter).
@@ -188,12 +203,7 @@ $body
 
 ## Interpretation
 
-(Manual: read the per-repo sections above and write your conclusion here.
-Likely shape: the noise reduction comes mostly from autotools/CMake repos
-where the build maintainer would trip the v0.1 50 % bar but their
-\`build_only_ratio\` falls below 0.6, so the shape filter suppresses them.
-The XZ control should still surface JiaT75 under the relative regime if
-the mitigations are well-calibrated.)
+$interpretation
 EOF
 
 echo "wrote $OUT_FILE"
