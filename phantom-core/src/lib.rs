@@ -1,4 +1,4 @@
-use console::{style, Term};
+use console::{Term, style};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -265,10 +265,21 @@ impl Report {
     }
 
     pub fn to_markdown(&self) -> String {
+        self.to_markdown_with(false)
+    }
+
+    /// Markdown report. With `hide_info`, INFO findings are left out of the
+    /// listing (they stay in the summary counts).
+    ///
+    /// Everything that comes from the audited material — paths, excerpts,
+    /// author names, MCP tool descriptions — is neutralised first: this
+    /// output is meant to be pasted into PR comments, where a crafted file
+    /// name must not be able to inject HTML, links or extra structure.
+    pub fn to_markdown_with(&self, hide_info: bool) -> String {
         let mut out = String::new();
         out.push_str("# Phantom report\n\n");
         if let Some(t) = &self.target {
-            out.push_str(&format!("**Target:** `{}`\n\n", t));
+            out.push_str(&format!("**Target:** {}\n\n", md_code(t)));
         }
         out.push_str(&format!(
             "**Findings:** P0={} HIGH={} MEDIUM={} LOW={} INFO={}\n\n",
@@ -284,31 +295,37 @@ impl Report {
             return out;
         }
 
+        let mut hidden = 0usize;
         for f in &self.findings {
-            out.push_str(&format!("## [{}] {}\n", f.severity, f.title));
+            if hide_info && f.severity == Severity::Info {
+                hidden += 1;
+                continue;
+            }
+            out.push_str(&format!("## [{}] {}\n", f.severity, md_text(&f.title)));
             out.push_str(&format!("`{}` / `{}`\n\n", f.detector, f.rule));
-            out.push_str(&f.description);
+            out.push_str(&md_text(&f.description));
             out.push_str("\n\n");
             if !f.locations.is_empty() {
                 out.push_str("**Locations:**\n");
                 for loc in &f.locations {
-                    match (loc.line, &loc.excerpt) {
-                        (Some(line), Some(ex)) => {
-                            out.push_str(&format!("- `{}:{}` — `{}`\n", loc.path, line, ex));
-                        }
-                        (Some(line), None) => {
-                            out.push_str(&format!("- `{}:{}`\n", loc.path, line));
-                        }
-                        (None, Some(ex)) => {
-                            out.push_str(&format!("- `{}` — `{}`\n", loc.path, ex));
-                        }
-                        (None, None) => {
-                            out.push_str(&format!("- `{}`\n", loc.path));
-                        }
+                    let place = match loc.line {
+                        Some(line) => md_code(&format!("{}:{}", loc.path, line)),
+                        None => md_code(&loc.path),
+                    };
+                    match &loc.excerpt {
+                        Some(ex) => out.push_str(&format!("- {} — {}\n", place, md_code(ex))),
+                        None => out.push_str(&format!("- {}\n", place)),
                     }
                 }
                 out.push('\n');
             }
+        }
+        if hidden > 0 {
+            out.push_str(&format!(
+                "_{} INFO finding{} hidden (`--hide-info`)._\n",
+                hidden,
+                if hidden == 1 { "" } else { "s" }
+            ));
         }
 
         out
@@ -328,7 +345,7 @@ impl Report {
     /// - Phantom location → SARIF `physicalLocation` (path, line, snippet).
     ///   Findings without a physical location surface as result-only entries.
     pub fn to_sarif(&self) -> serde_json::Value {
-        use serde_json::{json, Map, Value};
+        use serde_json::{Map, Value, json};
         use std::collections::BTreeMap;
 
         // Deduplicate rules by `<detector>/<rule>`, preserving first-seen order.
@@ -437,7 +454,7 @@ impl Report {
         // ─── header ────────────────────────────────────────────────────────
         let name = format!("phantom v{}", self.version);
         let name_styled = style_str(&name, opts.color, Sty::Bold);
-        let target_str = self.target.as_deref().unwrap_or("");
+        let target_str = sanitize(self.target.as_deref().unwrap_or(""));
         if target_str.is_empty() {
             out.push_str(&format!("  {}\n", name_styled));
         } else {
@@ -516,6 +533,107 @@ fn severity_to_sarif_level(s: Severity) -> &'static str {
     }
 }
 
+// ─── output sanitising ──────────────────────────────────────────────────────
+
+/// Characters that must never reach a terminal or a rendered report as-is:
+/// control codes (ANSI escapes can erase or recolour lines), and characters
+/// that display as nothing or reorder text (zero-width, bidi controls, line
+/// separators, BOM, Unicode tags).
+fn is_unsafe_display(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}')
+}
+
+/// Make a string from the audited material safe to display on one line:
+/// newline / tab / CR become `\n` / `\t` / `\r`, every other unsafe
+/// character becomes a visible `<U+XXXX>`. JSON and SARIF keep the raw value
+/// (their own escaping makes it harmless); this is for human-facing output.
+pub fn sanitize(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if is_unsafe_display(c) => out.push_str(&format!("<U+{:04X}>", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Render `s` as a Markdown code span that it cannot break out of: the fence
+/// is one backtick longer than the longest backtick run inside.
+fn md_code(s: &str) -> String {
+    let s = sanitize(s);
+    let mut longest = 0usize;
+    let mut run = 0usize;
+    for c in s.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat(longest + 1);
+    // A span starting or ending with a backtick (or empty) needs padding.
+    if longest > 0 || s.is_empty() {
+        format!("{fence} {s} {fence}")
+    } else {
+        format!("{fence}{s}{fence}")
+    }
+}
+
+/// Render free text (titles, descriptions) for Markdown. Detectors write
+/// these with single-backtick code spans around paths and identifiers; that
+/// formatting is kept. Outside the spans, the characters that open HTML,
+/// links and images are escaped, so hostile text that lands there — or that
+/// breaks out of a span with its own backtick — stays inert.
+fn md_text(s: &str) -> String {
+    let s = sanitize(s);
+    // Collapse backtick runs: with single backticks only, spans pair up in
+    // order and this function sees exactly what a Markdown renderer sees.
+    let mut flat = String::with_capacity(s.len());
+    let mut prev_tick = false;
+    for c in s.chars() {
+        if c == '`' && prev_tick {
+            continue;
+        }
+        prev_tick = c == '`';
+        flat.push(c);
+    }
+    let parts: Vec<&str> = flat.split('`').collect();
+    // An odd number of backticks leaves the last one unpaired: literal text.
+    let unpaired = parts.len() % 2 == 0;
+    let mut out = String::with_capacity(flat.len() + 16);
+    for (i, part) in parts.iter().enumerate() {
+        let last = i + 1 == parts.len();
+        if i % 2 == 1 && !(unpaired && last) {
+            out.push('`');
+            out.push_str(part);
+            out.push('`');
+            continue;
+        }
+        if unpaired && last {
+            out.push_str("\\`");
+        }
+        for c in part.chars() {
+            match c {
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '\\' | '[' | ']' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                c => out.push(c),
+            }
+        }
+    }
+    out
+}
+
 // ─── pretty helpers ─────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy)]
@@ -560,7 +678,7 @@ fn severity_badge(sev: Severity, color: bool) -> String {
 
 fn render_finding(out: &mut String, f: &Finding, width: usize, color: bool) {
     let badge = severity_badge(f.severity, color);
-    let title = style_str(&f.title, color, Sty::Bold);
+    let title = style_str(&sanitize(&f.title), color, Sty::Bold);
     out.push_str(&format!("  {}  {}\n", badge, title));
 
     let qualifier = format!("{} · {}", f.detector, f.rule);
@@ -571,15 +689,15 @@ fn render_finding(out: &mut String, f: &Finding, width: usize, color: bool) {
 
     // Description, hard-wrapped to terminal width.
     let desc_width = width.saturating_sub(10);
-    for line in wrap_words(&f.description, desc_width).lines() {
+    for line in wrap_words(&sanitize(&f.description), desc_width).lines() {
         out.push_str(&format!("          {}\n", line));
     }
 
     for loc in &f.locations {
-        let location = match loc.line {
+        let location = sanitize(&match loc.line {
             Some(l) => format!("{}:{}", loc.path, l),
             None => loc.path.clone(),
-        };
+        });
         out.push_str(&format!(
             "          {} {}\n",
             style_str("↳", color, Sty::Cyan),
@@ -588,11 +706,9 @@ fn render_finding(out: &mut String, f: &Finding, width: usize, color: bool) {
         if let Some(ex) = &loc.excerpt {
             // Visible-character truncation that doesn't blow up on multi-byte chars.
             let max = desc_width.saturating_sub(2);
-            let truncated: String = ex.chars().take(max).collect();
-            let render_excerpt: String = truncated
-                .chars()
-                .map(|c| if c.is_control() && c != '\t' { '·' } else { c })
-                .collect();
+            // Sanitise first: an invisible payload then shows as `<U+200B>`
+            // instead of an empty line.
+            let render_excerpt: String = sanitize(ex).chars().take(max).collect();
             out.push_str(&format!(
                 "            {}\n",
                 style_str(&render_excerpt, color, Sty::Dim)
@@ -672,6 +788,82 @@ mod tests {
         assert!(out.contains("no findings"));
     }
 
+    fn hostile(title: &str, path: &str, excerpt: &str) -> Report {
+        Report::new(
+            None,
+            vec![Finding {
+                detector: "test".into(),
+                rule: "r".into(),
+                severity: Severity::High,
+                title: title.into(),
+                description: "d".into(),
+                locations: vec![Location {
+                    path: path.into(),
+                    line: Some(1),
+                    excerpt: Some(excerpt.into()),
+                }],
+                evidence: serde_json::Value::Null,
+            }],
+        )
+    }
+
+    #[test]
+    fn pretty_neutralises_escape_sequences_and_invisibles() {
+        let r = hostile(
+            "added: `m4/\u{1b}[2K\u{1b}[1Aevil.m4`",
+            "m4/\u{1b}[2Kevil.m4",
+            "a\u{200B}b\nc",
+        );
+        let out = r.to_pretty(&PrettyOptions::default());
+        assert!(!out.contains('\u{1b}'));
+        assert!(!out.contains('\u{200B}'));
+        assert!(out.contains("m4/<U+001B>[2K<U+001B>[1Aevil.m4"));
+        assert!(out.contains("a<U+200B>b\\nc"));
+    }
+
+    #[test]
+    fn markdown_code_spans_cannot_be_broken_out_of() {
+        assert_eq!(md_code("plain"), "`plain`");
+        assert_eq!(md_code("a`b"), "`` a`b ``");
+        assert_eq!(md_code("a``b`"), "``` a``b` ```");
+        assert_eq!(md_code("x\ny"), "`x\\ny`");
+    }
+
+    #[test]
+    fn markdown_text_keeps_spans_and_escapes_the_rest() {
+        // Detector formatting survives.
+        assert_eq!(md_text("File `a/b.m4` differs"), "File `a/b.m4` differs");
+        // Hostile text outside a span is inert.
+        assert_eq!(
+            md_text("Mallory <img src=x> [x](http://e)"),
+            "Mallory &lt;img src=x&gt; \\[x\\](http://e)"
+        );
+        // A backtick in a path breaks out of the detector's span: what lands
+        // outside is escaped, and no raw `<` survives anywhere outside a span.
+        let out = md_text("added: `a`<b>.md`");
+        assert_eq!(out, "added: `a`&lt;b&gt;.md\\`");
+        // Newlines cannot start a new block.
+        assert!(!md_text("t\n# Injected heading").contains('\n'));
+    }
+
+    #[test]
+    fn markdown_report_is_sanitised_and_hides_info() {
+        let r = hostile("t: `p`", "do`cs/<b>.md", "```\n<script>");
+        let md = r.to_markdown();
+        assert!(md.contains("- `` do`cs/<b>.md:1 `` — ```` ```\\n<script> ````"));
+
+        let info = Finding {
+            severity: Severity::Info,
+            ..r.findings[0].clone()
+        };
+        let both = Report::new(None, vec![r.findings[0].clone(), info]);
+        assert_eq!(both.to_markdown().matches("## [").count(), 2);
+        let hidden = both.to_markdown_with(true);
+        assert_eq!(hidden.matches("## [").count(), 1);
+        assert!(hidden.contains("INFO=1"));
+        assert!(hidden.contains("1 INFO finding hidden"));
+    }
+
     #[test]
     fn wrap_words_basic() {
         assert_eq!(wrap_words("one two three four", 8), "one two\nthree\nfour");
@@ -698,10 +890,12 @@ mod tests {
         let r = Report::new(Some(".".into()), vec![]);
         let s = r.to_sarif();
         assert_eq!(s["version"], "2.1.0");
-        assert!(s["$schema"]
-            .as_str()
-            .unwrap()
-            .contains("sarif-schema-2.1.0"));
+        assert!(
+            s["$schema"]
+                .as_str()
+                .unwrap()
+                .contains("sarif-schema-2.1.0")
+        );
         let driver = &s["runs"][0]["tool"]["driver"];
         assert_eq!(driver["name"], "phantom");
         assert_eq!(driver["version"], env!("CARGO_PKG_VERSION"));

@@ -505,7 +505,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Resolved::Markdown => {
-            print!("{}", report.to_markdown());
+            print!("{}", report.to_markdown_with(cli.hide_info));
         }
         Resolved::Pretty => {
             let mut opts = PrettyOptions::from_terminal();
