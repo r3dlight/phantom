@@ -64,6 +64,13 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # The SQLite export is an optional feature: the build without it must
+      # keep compiling and passing its tests.
+      - name: clippy + test without the `sqlite` feature
+        run: |
+          cargo clippy -p phantom-cli -p phantom-snapshot --no-default-features --all-targets -- -D warnings
+          cargo test -p phantom-cli -p phantom-snapshot --no-default-features
+
       - name: cargo build
         run: cargo build --release --workspace
 

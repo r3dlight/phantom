@@ -89,6 +89,14 @@ cargo install --path phantom-cli
 phantom --version
 ```
 
+`phantom snapshot --db` (SQLite export) is a cargo feature, `sqlite`, on by default. It compiles a bundled SQLite from C; to build without it (no C compiler needed, smaller binary):
+
+```sh
+cargo install --path phantom-cli --no-default-features
+```
+
+Everything else works the same; `--db` then exits with an error instead of writing a file.
+
 ### Verify a download
 
 ```sh
@@ -544,7 +552,7 @@ The summary finding's evidence carries the regime that was applied (`relative` o
 
 A legitimate build maintainer who edits `Makefile` alongside the code they touch is filtered out by the shape rule (their `build_only_ratio` falls below 0.6); the noisy v0.1 finding does not fire.
 
-Nothing is written to the audited repository. With `--db <PATH>` the ingested history is also saved as a SQLite database you can query directly (an existing file is only replaced if it is a previous snapshot database):
+Nothing is written to the audited repository. With `--db <PATH>` (needs the default `sqlite` feature) the ingested history is also saved as a SQLite database you can query directly (an existing file is only replaced if it is a previous snapshot database):
 
 ```sql
 SELECT author_email,

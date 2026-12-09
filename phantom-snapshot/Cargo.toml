@@ -12,7 +12,13 @@ phantom-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, optional = true }
+
+[features]
+default = ["sqlite"]
+# SQLite export of the history (`--db`). Pulls in rusqlite and a bundled
+# SQLite, compiled from C.
+sqlite = ["dep:rusqlite"]
 
 [lints]
 workspace = true

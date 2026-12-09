@@ -28,7 +28,7 @@ phantom-promptinjection = { path = "phantom-promptinjection" }
 phantom-tarball = { path = "phantom-tarball" }
 phantom-fetch = { path = "phantom-fetch" }
 phantom-mcp = { path = "phantom-mcp" }
-phantom-snapshot = { path = "phantom-snapshot" }
+phantom-snapshot = { path = "phantom-snapshot", default-features = false }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

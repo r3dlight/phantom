@@ -115,7 +115,8 @@ enum Commands {
         repo: PathBuf,
         /// Also write the ingested history to a SQLite database at this path, for
         /// ad-hoc queries. Nothing is written by default. An existing file is only
-        /// replaced if it is a previous snapshot database.
+        /// replaced if it is a previous snapshot database. Needs the `sqlite`
+        /// cargo feature (on by default).
         #[arg(long)]
         db: Option<PathBuf>,
         /// Minimum commits before a contributor's build-attraction surfaces as a finding.

@@ -23,5 +23,11 @@ clap.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 
+[features]
+default = ["sqlite"]
+# `phantom snapshot --db`. Build with `--no-default-features` for a binary
+# without SQLite (no C compiler needed, faster build).
+sqlite = ["phantom-snapshot/sqlite"]
+
 [lints]
 workspace = true

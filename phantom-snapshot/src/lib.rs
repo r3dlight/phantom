@@ -3,7 +3,10 @@
 //! Shells out to `git log` to enumerate every non-merge commit reachable from
 //! all refs and computes per-contributor aggregates in memory. On request
 //! (`Options::db_path`) the ingested history is also written to a SQLite
-//! database for ad-hoc queries; nothing is written otherwise. v0.x exposes one behavioural signal — **build-system
+//! database for ad-hoc queries; nothing is written otherwise. That export
+//! sits behind the `sqlite` cargo feature (on by default).
+//!
+//! v0.x exposes one behavioural signal — **build-system
 //! attraction**: the fraction of a contributor's commits that touch
 //! `configure.ac`, `*.m4`, `*.am`, `build.rs`, `CMakeLists.txt`, `Makefile`, or
 //! a GitHub Actions workflow. The XZ Utils attacker (JiaT75) had a
@@ -18,10 +21,15 @@ use anyhow::{Context, Result, anyhow, bail};
 /// `phantom-tarball`.
 pub use phantom_core::is_build_system_path;
 use phantom_core::{Finding, Location, Severity};
-use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+
+#[cfg(feature = "sqlite")]
+mod db;
+
+/// Whether this build can write the SQLite export (`Options::db_path`).
+pub const SQLITE_SUPPORT: bool = cfg!(feature = "sqlite");
 use std::process::{Command, Stdio};
 
 pub const DETECTOR: &str = "snapshot";
@@ -170,9 +178,18 @@ pub fn snapshot(repo: &Path, opts: Options) -> Result<SnapshotReport> {
         bail!("`{}` does not look like a git repository", repo.display());
     }
 
+    // Say so before reading the whole history, not after.
+    if opts.db_path.is_some() && !SQLITE_SUPPORT {
+        bail!(
+            "this build of phantom has no SQLite support: `--db` needs the `sqlite` cargo \
+             feature (on by default; this binary was built with `--no-default-features`)"
+        );
+    }
+
     let commits = run_git_log(repo)?;
+    #[cfg(feature = "sqlite")]
     if let Some(db_path) = &opts.db_path {
-        write_db(db_path, &commits)?;
+        db::write_db(db_path, &commits)?;
     }
 
     let contributors = aggregate_contributors(&commits);
@@ -183,75 +200,6 @@ pub fn snapshot(repo: &Path, opts: Options) -> Result<SnapshotReport> {
         total_contributors: contributors.len(),
         contributors,
     })
-}
-
-/// Write the ingested history to a SQLite database at `db_path`.
-///
-/// An existing file is only reused if it is empty or a previous snapshot
-/// database (its tables are then replaced). Anything else is left alone and
-/// reported as an error: `--db` must never destroy an unrelated file.
-fn write_db(db_path: &Path, commits: &[CommitRecord]) -> Result<()> {
-    if let Some(parent) = db_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
-    let existing = std::fs::metadata(db_path)
-        .map(|m| m.len() > 0)
-        .unwrap_or(false);
-
-    let conn = Connection::open(db_path)
-        .with_context(|| format!("opening sqlite at {}", db_path.display()))?;
-    if existing {
-        let ours = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master \
-                 WHERE type = 'table' AND name IN ('commits', 'commit_files')",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|n| n == 2)
-            .unwrap_or(false);
-        if !ours {
-            bail!(
-                "`{}` already exists and is not a phantom snapshot database; \
-                 refusing to overwrite it",
-                db_path.display()
-            );
-        }
-        conn.execute_batch("DROP TABLE commit_files; DROP TABLE commits;")
-            .context("clearing previous snapshot")?;
-    }
-    init_schema(&conn)?;
-
-    let tx = conn.unchecked_transaction()?;
-    {
-        let mut insert_commit = tx.prepare(
-            "INSERT INTO commits(sha, author_name, author_email, committer_email, iso_time, n_files, n_build_files)
-             VALUES (?, ?, ?, ?, ?, ?, ?)"
-        )?;
-        let mut insert_file =
-            tx.prepare("INSERT INTO commit_files(sha, path, is_build) VALUES (?, ?, ?)")?;
-        for c in commits {
-            let n_files = c.files.len() as i64;
-            let n_build = c.files.iter().filter(|p| is_build_system_path(p)).count() as i64;
-            insert_commit.execute(params![
-                c.sha,
-                c.author_name,
-                c.author_email,
-                c.committer_email,
-                c.iso_time,
-                n_files,
-                n_build,
-            ])?;
-            for p in &c.files {
-                insert_file.execute(params![c.sha, p, is_build_system_path(p) as i64])?;
-            }
-        }
-    }
-    tx.commit()?;
-    Ok(())
 }
 
 /// Convert a snapshot report into Phantom findings using the supplied
@@ -546,30 +494,6 @@ fn classify_absolute(attraction: f64, opts: &Options) -> Option<Severity> {
     }
 }
 
-fn init_schema(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        r#"
-        CREATE TABLE commits (
-            sha TEXT PRIMARY KEY,
-            author_name TEXT NOT NULL,
-            author_email TEXT NOT NULL,
-            committer_email TEXT NOT NULL,
-            iso_time TEXT NOT NULL,
-            n_files INTEGER NOT NULL,
-            n_build_files INTEGER NOT NULL
-        );
-        CREATE TABLE commit_files (
-            sha TEXT NOT NULL REFERENCES commits(sha),
-            path TEXT NOT NULL,
-            is_build INTEGER NOT NULL
-        );
-        CREATE INDEX idx_commit_files_sha ON commit_files(sha);
-        CREATE INDEX idx_commits_email ON commits(author_email);
-        "#,
-    )?;
-    Ok(())
-}
-
 /// Fields of one commit header, each NUL-terminated by the format below.
 const HEADER_FIELDS: usize = 5;
 
@@ -789,31 +713,21 @@ mod tests {
         assert!(parse_git_log(&format!("{SHA_A}\0only-a-name\0")).is_err());
     }
 
+    #[cfg(not(feature = "sqlite"))]
     #[test]
-    fn db_is_optional_and_never_clobbers_foreign_files() {
-        let dir = std::env::temp_dir().join(format!("phantom-snapshot-db-{}", std::process::id()));
+    fn db_export_without_sqlite_is_a_clear_error() {
+        let dir =
+            std::env::temp_dir().join(format!("phantom-snapshot-nodb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let commits = synthetic_commits("a@x", "A", &[(2, 1), (1, 0)]);
-
-        // A foreign file is refused and left byte-for-byte intact.
-        let notes = dir.join("notes.txt");
-        std::fs::write(&notes, "my important notes\n").unwrap();
-        assert!(write_db(&notes, &commits).is_err());
-        assert_eq!(
-            std::fs::read_to_string(&notes).unwrap(),
-            "my important notes\n"
-        );
-
-        // A fresh path works, and a second run replaces the previous snapshot.
-        let db = dir.join("sub/snap.db");
-        write_db(&db, &commits).unwrap();
-        write_db(&db, &commits[..1]).unwrap();
-        let n: i64 = Connection::open(&db)
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM commits", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n, 1);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let db = dir.join("snap.db");
+        let opts = Options {
+            db_path: Some(db.clone()),
+            ..Options::default()
+        };
+        let err = snapshot(&dir, opts).unwrap_err().to_string();
+        assert!(err.contains("no SQLite support"), "{err}");
+        assert!(!db.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
