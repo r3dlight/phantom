@@ -23,18 +23,25 @@ use tar::Archive;
 
 const DETECTOR: &str = "tarball-divergence";
 
-/// Maximum number of bytes inspected for content red flags. Build-system files
-/// are tiny in practice; a 256 KiB cap guards against accidentally pulling a
-/// huge release artifact into memory.
-const CONTENT_SCAN_BYTES: usize = 256 * 1024;
+/// A symlink or hard-link entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// `true` for a hard link, `false` for a symlink.
+    pub hard: bool,
+    /// The link name as stored in the archive.
+    pub target: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub size: u64,
+    /// Hash of the file content; for a link, a hash of its kind and target so
+    /// that two identical links compare equal.
     pub sha256: [u8; 32],
-    /// Content of build-system or otherwise interesting files, capped at
-    /// `CONTENT_SCAN_BYTES`. `None` for files we don't scan.
-    pub head: Option<Vec<u8>>,
+    /// Shell-obfuscation tells found in the content (whole file, streamed).
+    pub redflags: Vec<&'static str>,
+    /// `Some` when the entry is a symlink or hard link rather than a file.
+    pub link: Option<Link>,
 }
 
 pub type Index = BTreeMap<String, Entry>;
@@ -48,43 +55,56 @@ pub fn index(tar_gz: &Path) -> Result<Index> {
     let mut raw = Index::new();
     for entry in archive.entries().context("reading tar entries")? {
         let mut entry = entry.context("reading tar entry header")?;
-        let header = entry.header();
-        if !matches!(
-            header.entry_type(),
-            tar::EntryType::Regular | tar::EntryType::Continuous
-        ) {
+        let entry_type = entry.header().entry_type();
+        let is_link = matches!(entry_type, tar::EntryType::Symlink | tar::EntryType::Link);
+        if !is_link
+            && !matches!(
+                entry_type,
+                tar::EntryType::Regular | tar::EntryType::Continuous
+            )
+        {
             continue;
         }
-        let raw_path = entry.path().context("decoding tar entry path")?;
-        let key = raw_path
+        let key = entry
+            .path()
+            .context("decoding tar entry path")?
             .to_string_lossy()
             .trim_start_matches("./")
             .to_string();
 
-        // Decide whether to keep file content for later red-flag scanning.
-        let keep_content = wants_content_scan(&key);
+        if is_link {
+            let hard = entry_type == tar::EntryType::Link;
+            let target = entry
+                .link_name()
+                .context("decoding tar link name")?
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut hasher = Sha256::new();
+            hasher.update(if hard { b"hardlink\0" } else { b"symlink\0\0" });
+            hasher.update(target.as_bytes());
+            raw.insert(
+                key,
+                Entry {
+                    size: 0,
+                    sha256: hasher.finalize().into(),
+                    redflags: vec![],
+                    link: Some(Link { hard, target }),
+                },
+            );
+            continue;
+        }
 
         let mut hasher = Sha256::new();
+        let mut scanner = RedflagScanner::new();
         let mut buf = [0u8; 8192];
         let mut total = 0u64;
-        let mut head: Option<Vec<u8>> = if keep_content {
-            Some(Vec::with_capacity(8192))
-        } else {
-            None
-        };
         loop {
             let n = entry.read(&mut buf)?;
             if n == 0 {
                 break;
             }
             hasher.update(&buf[..n]);
-            if let Some(h) = &mut head {
-                let remaining = CONTENT_SCAN_BYTES.saturating_sub(h.len());
-                if remaining > 0 {
-                    let take = remaining.min(n);
-                    h.extend_from_slice(&buf[..take]);
-                }
-            }
+            scanner.feed(&buf[..n]);
             total += n as u64;
         }
         let digest: [u8; 32] = hasher.finalize().into();
@@ -94,7 +114,8 @@ pub fn index(tar_gz: &Path) -> Result<Index> {
             Entry {
                 size: total,
                 sha256: digest,
-                head,
+                redflags: scanner.finish(),
+                link: None,
             },
         );
     }
@@ -268,7 +289,37 @@ pub fn diff(git_archive: &Path, release_tarball: &Path, opts: DiffOptions) -> Re
     };
 
     for (path, target_entry) in &target_idx {
-        match source_idx.get(path) {
+        let source = source_idx.get(path);
+        // Compare what each side *stands for*: a link is followed to the file
+        // it resolves to inside its own archive. `make dist` dereferencing a
+        // tracked symlink is therefore not a divergence, while a build file
+        // swapped for a link to some other blob is.
+        let target_eff = effective(path, target_entry, &target_idx);
+        let source_eff = source.and_then(|s| effective(path, s, &source_idx));
+        let same = match (source, source_eff, target_eff) {
+            (Some(s), _, _) if s.sha256 == target_entry.sha256 => true,
+            (_, Some(s), Some(t)) => s.sha256 == t.sha256,
+            _ => false,
+        };
+        if same {
+            continue;
+        }
+        let origin = if source.is_some() {
+            "modified"
+        } else {
+            added_origin_tag
+        };
+
+        let build = is_build_system_path(path) || is_known_dist_artifact(path);
+        if let Some(link) = &target_entry.link {
+            if build || opts.mode == DiffMode::GitVsRelease {
+                findings.push(link_finding(path, link, target_eff.is_some(), opts.mode));
+                findings.extend(entry_redflags(path, target_eff, origin));
+                continue;
+            }
+        }
+
+        match source {
             None => {
                 if let Some(severity) =
                     classify_added(path, opts.ecosystem, opts.mode, opts.include_source_changes)
@@ -290,43 +341,37 @@ pub fn diff(git_archive: &Path, release_tarball: &Path, opts: DiffOptions) -> Re
                         }),
                     });
                 }
-                // Content-level red-flag scan runs regardless of whether the
-                // file's existence finding was suppressed: an obfuscated
-                // payload inside an allowlisted gettext macro must surface
-                // even if the macro itself is Info or skipped.
-                findings.extend(scan_entry_content(path, target_entry, added_origin_tag));
             }
             Some(source_entry) => {
-                if source_entry.sha256 != target_entry.sha256 {
-                    if let Some(severity) = classify_modified(
-                        path,
-                        opts.ecosystem,
-                        opts.mode,
-                        opts.include_source_changes,
-                    ) {
-                        findings.push(Finding {
-                            detector: DETECTOR.into(),
-                            rule: modified_rule.into(),
-                            severity,
-                            title: format!("{}: `{}`", modified_title_prefix, path),
-                            description: describe_modified(path, opts.ecosystem, opts.mode),
-                            locations: vec![Location::path(path.clone())],
-                            evidence: json!({
-                                "source_sha256": hex(&source_entry.sha256),
-                                "target_sha256": hex(&target_entry.sha256),
-                                "source_size": source_entry.size,
-                                "target_size": target_entry.size,
-                                "mode": match opts.mode {
-                                    DiffMode::GitVsRelease => "git-vs-release",
-                                    DiffMode::ReleaseVsRelease => "release-vs-release",
-                                },
-                            }),
-                        });
-                    }
-                    findings.extend(scan_entry_content(path, target_entry, "modified"));
+                if let Some(severity) =
+                    classify_modified(path, opts.ecosystem, opts.mode, opts.include_source_changes)
+                {
+                    findings.push(Finding {
+                        detector: DETECTOR.into(),
+                        rule: modified_rule.into(),
+                        severity,
+                        title: format!("{}: `{}`", modified_title_prefix, path),
+                        description: describe_modified(path, opts.ecosystem, opts.mode),
+                        locations: vec![Location::path(path.clone())],
+                        evidence: json!({
+                            "source_sha256": hex(&source_entry.sha256),
+                            "target_sha256": hex(&target_entry.sha256),
+                            "source_size": source_entry.size,
+                            "target_size": target_entry.size,
+                            "mode": match opts.mode {
+                                DiffMode::GitVsRelease => "git-vs-release",
+                                DiffMode::ReleaseVsRelease => "release-vs-release",
+                            },
+                        }),
+                    });
                 }
             }
         }
+        // Content-level red-flag scan runs regardless of whether the
+        // existence/modification finding was suppressed: an obfuscated payload
+        // inside an allowlisted gettext macro must surface even if the macro
+        // itself is Info or skipped.
+        findings.extend(entry_redflags(path, target_eff, origin));
     }
 
     if opts.report_missing {
@@ -365,70 +410,218 @@ pub fn diff(git_archive: &Path, release_tarball: &Path, opts: DiffOptions) -> Re
     Ok(findings)
 }
 
-/// Content scan of one target entry, plus a finding when the scan could only
-/// cover the first `CONTENT_SCAN_BYTES` of the file: a payload placed after
-/// that much padding would otherwise go unreported.
-fn scan_entry_content(path: &str, entry: &Entry, origin: &str) -> Vec<Finding> {
-    let Some(content) = &entry.head else {
+/// Red-flag scan for one target entry. Runs on the entry's *effective*
+/// content: for a link, the file it resolves to inside the archive.
+fn entry_redflags(path: &str, effective: Option<&Entry>, origin: &str) -> Vec<Finding> {
+    if !wants_content_scan(path) {
         return vec![];
-    };
-    let mut findings = scan_content_redflags(path, content, origin);
-    if entry.size > content.len() as u64 {
-        findings.push(Finding {
-            detector: DETECTOR.into(),
-            rule: "content-scan-truncated".into(),
-            severity: Severity::Medium,
-            title: format!("Build-system file only partly scanned: `{}`", path),
-            description: format!(
-                "`{}` is {} bytes; the obfuscation scan covers only the first {} bytes. \
-                 The rest of the file was not analysed — inspect it manually.",
-                path,
-                entry.size,
-                content.len()
-            ),
-            locations: vec![Location::path(path.to_string())],
-            evidence: json!({
-                "size": entry.size,
-                "scanned_bytes": content.len(),
-                "origin": origin,
-            }),
-        });
     }
-    findings
+    match effective {
+        Some(e) => redflag_finding(path, &e.redflags, origin),
+        None => vec![],
+    }
 }
 
-/// Cheap regex-free content scanner for shell-obfuscation tells in build-system
-/// files. Each find is a HIGH finding; the goal is to catch the kind of
+/// The regular file `entry` stands for: itself, or — for a symlink / hard
+/// link — the entry it resolves to inside the same archive. `None` when a
+/// link leaves the archive, dangles, or loops.
+fn effective<'a>(path: &str, entry: &'a Entry, idx: &'a Index) -> Option<&'a Entry> {
+    let mut path = path.to_string();
+    let mut entry = entry;
+    for _ in 0..8 {
+        let Some(link) = &entry.link else {
+            return Some(entry);
+        };
+        let candidates = if link.hard {
+            // Hard-link names are archive paths, written before the common
+            // top directory was stripped from the index keys.
+            vec![
+                Some(link.target.trim_start_matches("./").to_string()),
+                link.target
+                    .split_once('/')
+                    .map(|(_, rest)| rest.to_string()),
+            ]
+        } else {
+            vec![resolve_relative(&path, &link.target)]
+        };
+        let (next_path, next) = candidates
+            .into_iter()
+            .flatten()
+            .find_map(|c| idx.get(&c).map(|e| (c, e)))?;
+        path = next_path;
+        entry = next;
+    }
+    None
+}
+
+/// Resolve a symlink target relative to the directory of `path`, staying
+/// inside the archive. Absolute targets and `..` past the root give `None`.
+fn resolve_relative(path: &str, target: &str) -> Option<String> {
+    if target.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = path.split('/').collect();
+    parts.pop();
+    for comp in target.split('/') {
+        match comp {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            c => parts.push(c),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Finding for a target entry that is a link where the source side has a
+/// different entry (or none) and the content it stands for is not the same.
+fn link_finding(path: &str, link: &Link, resolved: bool, mode: DiffMode) -> Finding {
+    let build = is_build_system_path(path) || is_known_dist_artifact(path);
+    let kind = if link.hard { "hard link" } else { "symlink" };
+    Finding {
+        detector: DETECTOR.into(),
+        rule: "link-entry".into(),
+        severity: if build && mode == DiffMode::GitVsRelease {
+            Severity::P0
+        } else {
+            Severity::High
+        },
+        title: format!("File shipped as a {}: `{}` → `{}`", kind, path, link.target),
+        description: format!(
+            "`{}` is a {} to `{}` in the audited archive, and what it stands for differs from \
+             the source side. {} A link lets the real content of a file live under another, \
+             innocuous-looking path; inspect the target.",
+            path,
+            kind,
+            link.target,
+            if resolved {
+                "The target is inside the archive."
+            } else {
+                "The target is outside the archive or missing, so its content cannot be audited here."
+            }
+        ),
+        locations: vec![Location::path(path.to_string())],
+        evidence: json!({
+            "link_kind": kind,
+            "link_target": link.target,
+            "resolved_in_archive": resolved,
+        }),
+    }
+}
+
+/// Shell fragments looked for by the content scan (lowercase).
+const NEEDLES: [&[u8]; 9] = [
+    b"eval ",
+    b"| tr ",
+    b"|tr ",
+    b"xxd -r",
+    b"xxd -p",
+    b"base64 -d",
+    b"base64 --decode",
+    b"printf '\\x",
+    b"printf \"\\x",
+];
+/// Longest needle minus one: bytes carried between chunks so a needle split
+/// across two reads is still found.
+const NEEDLE_CARRY: usize = 14;
+const LONG_RUN: usize = 200;
+
+/// Streaming, regex-free scanner for shell-obfuscation tells. Fed chunk by
+/// chunk while the entry is hashed, so the whole file is covered whatever its
+/// size and nothing is kept in memory. Works on bytes: invalid UTF-8 does not
+/// stop it.
+struct RedflagScanner {
+    seen: [bool; 9],
+    carry: Vec<u8>,
+    b64_run: usize,
+    hex_run: usize,
+    long_b64: bool,
+    long_hex: bool,
+}
+
+impl RedflagScanner {
+    fn new() -> Self {
+        Self {
+            seen: [false; 9],
+            carry: Vec::new(),
+            b64_run: 0,
+            hex_run: 0,
+            long_b64: false,
+            long_hex: false,
+        }
+    }
+
+    fn feed(&mut self, chunk: &[u8]) {
+        for &b in chunk {
+            if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=') {
+                self.b64_run += 1;
+                self.long_b64 |= self.b64_run >= LONG_RUN;
+            } else {
+                self.b64_run = 0;
+            }
+            if b.is_ascii_hexdigit() {
+                self.hex_run += 1;
+                self.long_hex |= self.hex_run >= LONG_RUN;
+            } else {
+                self.hex_run = 0;
+            }
+        }
+
+        let mut window = std::mem::take(&mut self.carry);
+        window.extend(chunk.iter().map(u8::to_ascii_lowercase));
+        for i in 0..window.len() {
+            // Every needle starts with one of these bytes.
+            if !matches!(window[i], b'e' | b'|' | b'x' | b'b' | b'p') {
+                continue;
+            }
+            for (n, needle) in NEEDLES.iter().enumerate() {
+                if !self.seen[n] && window[i..].starts_with(needle) {
+                    self.seen[n] = true;
+                }
+            }
+        }
+        let keep = window.len().saturating_sub(NEEDLE_CARRY);
+        self.carry = window.split_off(keep);
+    }
+
+    fn finish(self) -> Vec<&'static str> {
+        let s = self.seen;
+        let mut hits = vec![];
+        if s[0] && (s[1] || s[2]) {
+            hits.push("eval-piped-through-tr");
+        }
+        if s[3] || s[4] {
+            hits.push("xxd-hex-deobfuscation");
+        }
+        if s[5] || s[6] {
+            hits.push("base64-decode-shell");
+        }
+        if self.long_b64 {
+            hits.push("long-base64-string");
+        }
+        if self.long_hex {
+            hits.push("long-hex-string");
+        }
+        if s[7] || s[8] {
+            hits.push("printf-hex-escape-chain");
+        }
+        hits
+    }
+}
+
+/// One-shot scan of an in-memory buffer (the streaming scanner, fed once).
+#[cfg(test)]
+fn scan_content_redflags(path: &str, content: &[u8], origin: &str) -> Vec<Finding> {
+    let mut scanner = RedflagScanner::new();
+    scanner.feed(content);
+    redflag_finding(path, &scanner.finish(), origin)
+}
+
+/// Each set of hits is one HIGH finding; the goal is to catch the kind of
 /// payload XZ Utils embedded in `m4/build-to-host.m4` even when the file is on
 /// the gettext allowlist.
-fn scan_content_redflags(path: &str, content: &[u8], origin: &str) -> Vec<Finding> {
-    let mut hits: Vec<&'static str> = vec![];
-    // Lossy on purpose: one stray non-UTF-8 byte must not switch the scan off.
-    let text = String::from_utf8_lossy(content);
-    let text = text.as_ref();
-
-    let lc = text.to_ascii_lowercase();
-    if lc.contains("eval ") && (lc.contains("| tr ") || lc.contains("|tr ")) {
-        hits.push("eval-piped-through-tr");
-    }
-    if lc.contains("xxd -r") || lc.contains("xxd -p") {
-        hits.push("xxd-hex-deobfuscation");
-    }
-    if lc.contains("base64 -d") || lc.contains("base64 --decode") {
-        hits.push("base64-decode-shell");
-    }
-    // long base64-like runs (>= 200 contiguous chars from the b64 alphabet)
-    if has_long_base64_run(text, 200) {
-        hits.push("long-base64-string");
-    }
-    // long hex-like runs (>= 200 contiguous hex chars)
-    if has_long_hex_run(text, 200) {
-        hits.push("long-hex-string");
-    }
-    if lc.contains("printf '\\x") || lc.contains("printf \"\\x") {
-        hits.push("printf-hex-escape-chain");
-    }
-
+fn redflag_finding(path: &str, hits: &[&'static str], origin: &str) -> Vec<Finding> {
     if hits.is_empty() {
         return vec![];
     }
@@ -442,7 +635,9 @@ fn scan_content_redflags(path: &str, content: &[u8], origin: &str) -> Vec<Findin
             "Content of `{}` contains shell-obfuscation patterns ({}) typical of staged payloads. \
              Patterns matched: {}. \
              Even an allowlisted gettext/libtool macro can be carrier; manually inspect the content.",
-            path, origin, hits.join(", ")
+            path,
+            origin,
+            hits.join(", ")
         ),
         locations: vec![Location::path(path.to_string())],
         evidence: json!({
@@ -450,38 +645,6 @@ fn scan_content_redflags(path: &str, content: &[u8], origin: &str) -> Vec<Findin
             "origin": origin,
         }),
     }]
-}
-
-fn has_long_base64_run(s: &str, min_len: usize) -> bool {
-    let mut run = 0usize;
-    for b in s.bytes() {
-        let is_b64 = b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=';
-        if is_b64 {
-            run += 1;
-            if run >= min_len {
-                return true;
-            }
-        } else {
-            run = 0;
-        }
-    }
-    false
-}
-
-fn has_long_hex_run(s: &str, min_len: usize) -> bool {
-    let mut run = 0usize;
-    for b in s.bytes() {
-        let is_hex = matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F');
-        if is_hex {
-            run += 1;
-            if run >= min_len {
-                return true;
-            }
-        } else {
-            run = 0;
-        }
-    }
-    false
 }
 
 fn hex(bytes: &[u8; 32]) -> String {
@@ -1092,7 +1255,10 @@ fn describe_modified(path: &str, eco: Option<Ecosystem>, mode: DiffMode) -> Stri
             ),
         }
     } else if is_known_dist_artifact(path) {
-        format!("`{}` is autogenerated and differs between sources. Check it was produced by a deterministic tool run.", path)
+        format!(
+            "`{}` is autogenerated and differs between sources. Check it was produced by a deterministic tool run.",
+            path
+        )
     } else {
         match mode {
             DiffMode::GitVsRelease => format!(
@@ -1533,34 +1699,139 @@ mod tests {
     }
 
     #[test]
-    fn truncated_content_scan_is_reported() {
-        let e = Entry {
-            size: (CONTENT_SCAN_BYTES + 10) as u64,
-            sha256: [0u8; 32],
-            head: Some(vec![b'#'; CONTENT_SCAN_BYTES]),
-        };
-        let findings = scan_entry_content("m4/build-to-host.m4", &e, "release-only");
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].rule, "content-scan-truncated");
-        assert_eq!(findings[0].severity, Severity::Medium);
-
-        let whole = Entry {
-            size: 2,
-            sha256: [0u8; 32],
-            head: Some(b"#\n".to_vec()),
-        };
-        assert!(scan_entry_content("m4/x.m4", &whole, "release-only").is_empty());
+    fn scanner_covers_large_files_and_chunk_boundaries() {
+        // Payload after 1 MiB of padding, fed in chunks that split the needles.
+        let mut content = vec![b'#'; 1024 * 1024];
+        content.extend_from_slice(b"\neval $cmd | tr -d x | sh\nbase64 -d blob\n");
+        let mut scanner = RedflagScanner::new();
+        for chunk in content.chunks(7) {
+            scanner.feed(chunk);
+        }
+        assert_eq!(
+            scanner.finish(),
+            vec!["eval-piped-through-tr", "base64-decode-shell"]
+        );
     }
 
     #[test]
-    fn long_b64_run() {
-        let mut s = String::new();
-        s.push_str("garbage = ");
-        for _ in 0..210 {
-            s.push('A');
+    fn long_runs_detected_across_chunks() {
+        let mut scanner = RedflagScanner::new();
+        for _ in 0..30 {
+            scanner.feed(b"ABCDEFGH");
         }
-        assert!(has_long_base64_run(&s, 200));
-        assert!(!has_long_base64_run("AAAA", 200));
+        assert_eq!(scanner.finish(), vec!["long-base64-string"]);
+        assert!(scan_content_redflags("m4/x.m4", b"AAAA", "x").is_empty());
+    }
+
+    fn tar_gz(name: &str, build: impl FnOnce(&mut tar::Builder<Vec<u8>>)) -> std::path::PathBuf {
+        let mut b = tar::Builder::new(Vec::new());
+        build(&mut b);
+        let tar_bytes = b.into_inner().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "phantom-tarball-{}-{}.tar.gz",
+            name,
+            std::process::id()
+        ));
+        let mut gz = flate2::write::GzEncoder::new(
+            File::create(&path).unwrap(),
+            flate2::Compression::fast(),
+        );
+        std::io::Write::write_all(&mut gz, &tar_bytes).unwrap();
+        gz.finish().unwrap();
+        path
+    }
+
+    fn add_file(b: &mut tar::Builder<Vec<u8>>, path: &str, data: &[u8]) {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append_data(&mut h, path, data).unwrap();
+    }
+
+    fn add_link(b: &mut tar::Builder<Vec<u8>>, path: &str, target: &str, hard: bool) {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(if hard {
+            tar::EntryType::Link
+        } else {
+            tar::EntryType::Symlink
+        });
+        h.set_size(0);
+        h.set_cksum();
+        b.append_link(&mut h, path, target).unwrap();
+    }
+
+    fn run(git: &Path, rel: &Path) -> Vec<Finding> {
+        let f = diff(git, rel, DiffOptions::default()).unwrap();
+        let _ = std::fs::remove_file(git);
+        let _ = std::fs::remove_file(rel);
+        f
+    }
+
+    const CONFIGURE_AC: &[u8] = b"AC_INIT([pkg],[1.0])\n";
+
+    #[test]
+    fn build_file_swapped_for_link_is_p0() {
+        for hard in [false, true] {
+            let git = tar_gz("swap-git", |b| {
+                add_file(b, "pkg-1.0/configure.ac", CONFIGURE_AC);
+                add_file(b, "pkg-1.0/src/main.c", b"int main(){}\n");
+            });
+            let rel = tar_gz("swap-rel", |b| {
+                add_file(b, "pkg-1.0/src/main.c", b"int main(){}\n");
+                add_file(b, "pkg-1.0/tests/data.bin", b"AC_INIT\neval $x | tr a b\n");
+                let target = if hard {
+                    "pkg-1.0/tests/data.bin"
+                } else {
+                    "tests/data.bin"
+                };
+                add_link(b, "pkg-1.0/configure.ac", target, hard);
+            });
+            let f = run(&git, &rel);
+            let link = f.iter().find(|x| x.rule == "link-entry").expect("link");
+            assert_eq!(link.severity, Severity::P0, "hard={}", hard);
+            // The scan follows the link to the blob it points at.
+            assert!(f.iter().any(
+                |x| x.rule == "build-file-obfuscation" && x.locations[0].path == "configure.ac"
+            ));
+        }
+    }
+
+    #[test]
+    fn dereferenced_or_identical_links_are_quiet() {
+        // git tracks a symlink; `make dist` ships the dereferenced file.
+        let git = tar_gz("deref-git", |b| {
+            add_file(b, "pkg-1.0/configure.ac", CONFIGURE_AC);
+            add_link(b, "pkg-1.0/m4/alias.m4", "../configure.ac", false);
+            add_link(b, "pkg-1.0/README", "docs/README", false);
+        });
+        let rel = tar_gz("deref-rel", |b| {
+            add_file(b, "pkg-1.0/configure.ac", CONFIGURE_AC);
+            add_file(b, "pkg-1.0/m4/alias.m4", CONFIGURE_AC);
+            add_link(b, "pkg-1.0/README", "docs/README", false);
+        });
+        assert!(run(&git, &rel).is_empty());
+    }
+
+    #[test]
+    fn link_leaving_the_archive_is_reported() {
+        let git = tar_gz("out-git", |b| add_file(b, "pkg-1.0/src/main.c", b"x\n"));
+        let rel = tar_gz("out-rel", |b| {
+            add_file(b, "pkg-1.0/src/main.c", b"x\n");
+            add_link(b, "pkg-1.0/Makefile.am", "/tmp/evil.am", false);
+        });
+        let f = run(&git, &rel);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].rule, "link-entry");
+        assert_eq!(f[0].evidence["resolved_in_archive"], false);
+    }
+
+    #[test]
+    fn resolve_relative_stays_inside() {
+        assert_eq!(resolve_relative("m4/a.m4", "../x").as_deref(), Some("x"));
+        assert_eq!(resolve_relative("a", "b/./c").as_deref(), Some("b/c"));
+        assert_eq!(resolve_relative("a", "../x"), None);
+        assert_eq!(resolve_relative("a/b", "/etc/passwd"), None);
     }
 
     fn entry(sha: u8) -> Entry {
@@ -1569,7 +1840,8 @@ mod tests {
         Entry {
             size: 1,
             sha256: s,
-            head: None,
+            redflags: vec![],
+            link: None,
         }
     }
 
