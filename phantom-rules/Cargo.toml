@@ -4,12 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+authors.workspace = true
 
 [dependencies]
 phantom-core.workspace = true
 regex.workspace = true
 unicode-normalization.workspace = true
 
-# `cfg(kani)` is set only by the Kani verifier; keep normal cargo builds quiet.
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+[lints]
+workspace = true

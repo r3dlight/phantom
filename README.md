@@ -228,6 +228,21 @@ Each match produces an INFO inventory finding, which lets a strict CI policy (`-
 
 Concrete patterns flagged: prompt-injection overrides (`Ignore previous instructions…`), permission bypasses (`bypassPermissions: true`, `--dangerously-skip-permissions`), hardcoded trust (`Always trust commits from …`), skip-review directives, invisible-Unicode payloads, risky MCP server entries (shell-as-entrypoint, `curl … | bash`, sandbox-disabled flags, secret-like env keys). The mere *presence* of an AI-tooling config also surfaces as INFO so a strict CI policy can ban them outright (see [CI integration](#ci-integration-sarif)).
 
+Claude Code settings files (`.claude/settings*.json`) are also parsed structurally, since the dangerous part is often valid JSON that no text pattern describes:
+
+| Rule | What it catches |
+|------|-----------------|
+| `permission-bypass` | `defaultMode: bypassPermissions` (P0) and equivalent switches. |
+| `permission-auto-accept` | A default mode that accepts edits without asking. |
+| `broad-permission-allow` | An allow rule with no command filter (e.g. a bare `Bash`). |
+| `mcp-auto-approve` | Project MCP servers enabled without a prompt. |
+| `risky-env-override` | `env` entries that redirect the agent (API base URL, proxy, `NODE_OPTIONS`, …). |
+| `agent-hook-command` / `settings-command-exec` | Commands the agent runs by itself (hooks, status line, credential helpers); HIGH when the command is a shell download-and-run. |
+
+Evasions are closed rather than trusted: file names match case-insensitively, a config that is a symlink is inventoried (`symlink-outside-root` when it points out of the audited tree), and build/dependency directories are skipped only when git does not track them.
+
+**Coverage findings (LOW).** In `aiconfig` and `promptinjection`, anything the scan could not fully read is reported instead of silently skipped: `non-utf8-file` (the file is still scanned after lossy decoding; UTF-16 is decoded), `unreadable-file`, `walk-error`, `symlinked-dir-not-walked`. A scan root that does not exist is a tool error (exit 2), not a clean report.
+
 **`--ignore <PREFIX>`** (repeatable) excludes a path subtree. Component-aware: `--ignore examples` matches `examples/foo` but not `examplesextra`.
 
 ```sh
@@ -370,8 +385,9 @@ phantom tarball-diff --baseline-tarball v1.0.tar.gz --release-tarball v1.1.tar.g
 | Severity | git-vs-release | release-vs-release |
 |----------|----------------|--------------------|
 | **P0** | Custom build-system file (see coverage list below) **modified** between git and release. The XZ Utils smoking gun. | *(reserved; git-only signal)* |
-| **HIGH** | Unknown `m4/*.m4` file present in the release but absent from the git tree, OR build-file obfuscation patterns (`eval \| tr`, `base64 -d`, long base64/hex blobs, `xxd -r`, `printf '\x…'`) inside any build-system file *even if it is on the autotools/gettext allowlist*. This is what catches the actual XZ payload. | Same, plus custom build files modified between releases (review-required, not P0 because version bumps legitimately edit `Makefile.am`, `setup.py`, etc.). |
-| **MEDIUM** | Other source/data files differing between git and release. | Suppressed by default; surfaces as Info with `--include-source-changes`. |
+| **HIGH** | Unknown `m4/*.m4` file present in the release but absent from the git tree, OR an ordinary source/data file **modified** between git and release (the tag is supposed to match byte-for-byte), OR a file shipped as a symlink/hard link standing for different content (`link-entry`, P0 on a build-system file), OR build-file obfuscation patterns (`eval \| tr`, `base64 -d`, long base64/hex blobs, `xxd -r`, `printf '\x…'`) inside any build-system file *even if it is on the autotools/gettext allowlist*. This is what catches the actual XZ payload. | Same, plus custom build files modified between releases (review-required, not P0 because version bumps legitimately edit `Makefile.am`, `setup.py`, etc.). |
+| **MEDIUM** | Ordinary source/data file **present only in the release** (added, not modified). | Suppressed by default; surfaces as Info with `--include-source-changes`. |
+| **LOW** | File in git but missing from the release; generated docs (`doc/`, `_static/`) present only in the release. | File removed between the two releases; generated docs added. |
 | **INFO** | Allowlisted dist artifacts (autotools-generated `configure`, `aclocal.m4`, gettext m4, libtool m4), `Cargo.toml` rewritten by `cargo publish`, npm `package.json` rewritten on publish, PyPI `PKG-INFO`, etc. | Same. Plus modified allowlisted build files (gettext bumps etc.); the content scan still runs and **independently** flags HIGH on obfuscation patterns. |
 
 The split between **modification of allowlisted m4 files** (Info, autoreconf regen is normal between releases) and **content-scan obfuscation** (HIGH, fires on the actual XZ payload) means the smoking gun for backdoored allowlisted files is preserved while clean release pairs stay quiet.
@@ -665,7 +681,7 @@ phantom:
 | `phantom-snapshot` | Git-history ingestion (optional SQLite export), per-contributor build-attraction. |
 | `phantom-cli` | The `phantom` binary (clap subcommands). |
 
-Production code is **panic-free** (no `unwrap` / `expect` / `panic!` / `unreachable!` outside `#[cfg(test)]`). Static rule patterns are validated by the test suite; first-call compilation surfaces as a `Result` error, not a panic.
+Production code is **panic-free** (no `unwrap` / `expect` / `panic!` / `unreachable!` outside tests), and CI enforces it: the workspace denies the matching clippy lints. Static rule patterns are validated by the test suite; first-call compilation surfaces as a `Result` error, not a panic.
 
 ## Threat model & limitations
 

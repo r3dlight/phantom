@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+authors.workspace = true
 
 [[bin]]
 name = "phantom"
@@ -20,3 +21,6 @@ phantom-snapshot.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

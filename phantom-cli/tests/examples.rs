@@ -3,6 +3,9 @@
 //! These are the outputs the README quotes; if a detector stops catching a
 //! fixture, this is where it shows.
 
+// Test helpers may panic; only `#[test]` functions are exempt by default.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Command;

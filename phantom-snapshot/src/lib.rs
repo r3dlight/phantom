@@ -343,29 +343,28 @@ fn summary_finding(
         "regime": regime.as_str(),
         "db_path": report.db_path,
     });
-    let evidence_obj = evidence
-        .as_object_mut()
-        .expect("json! always returns object");
-    match regime {
-        Regime::Relative => {
-            evidence_obj.insert("median_attraction".into(), json!(median_attr));
-            evidence_obj.insert("mad_attraction".into(), json!(mad_attr));
-            evidence_obj.insert("medium_z".into(), json!(opts.medium_z));
-            evidence_obj.insert("high_z".into(), json!(opts.high_z));
-            evidence_obj.insert(
-                "relative_attraction_floor".into(),
-                json!(opts.relative_attraction_floor),
-            );
-        }
-        Regime::Absolute => {
-            evidence_obj.insert(
-                "medium_attraction_pct".into(),
-                json!(opts.medium_attraction_pct),
-            );
-            evidence_obj.insert(
-                "high_attraction_pct".into(),
-                json!(opts.high_attraction_pct),
-            );
+    if let Some(evidence_obj) = evidence.as_object_mut() {
+        match regime {
+            Regime::Relative => {
+                evidence_obj.insert("median_attraction".into(), json!(median_attr));
+                evidence_obj.insert("mad_attraction".into(), json!(mad_attr));
+                evidence_obj.insert("medium_z".into(), json!(opts.medium_z));
+                evidence_obj.insert("high_z".into(), json!(opts.high_z));
+                evidence_obj.insert(
+                    "relative_attraction_floor".into(),
+                    json!(opts.relative_attraction_floor),
+                );
+            }
+            Regime::Absolute => {
+                evidence_obj.insert(
+                    "medium_attraction_pct".into(),
+                    json!(opts.medium_attraction_pct),
+                );
+                evidence_obj.insert(
+                    "high_attraction_pct".into(),
+                    json!(opts.high_attraction_pct),
+                );
+            }
         }
     }
 
@@ -431,10 +430,9 @@ fn make_attraction_finding(
         "last_seen": c.last_seen,
         "regime": regime.as_str(),
     });
-    if regime == Regime::Relative {
-        let evidence_obj = evidence
-            .as_object_mut()
-            .expect("json! always returns object");
+    if regime == Regime::Relative
+        && let Some(evidence_obj) = evidence.as_object_mut()
+    {
         evidence_obj.insert("median_attraction".into(), json!(median_attr));
         evidence_obj.insert("mad_attraction".into(), json!(mad_attr));
         evidence_obj.insert(
@@ -479,10 +477,6 @@ fn median(xs: &[f64]) -> f64 {
     }
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let n = sorted.len();
-    // Note on lint: `n % 2 == 1` (odd-arm) is used rather than `n % 2 == 0`
-    // (even-arm) so that clippy's `manual_is_multiple_of` does not trigger.
-    // `usize::is_multiple_of` is only stable from Rust 1.87, while the
-    // workspace MSRV is 1.75.
     if n % 2 == 1 {
         sorted[n / 2]
     } else {

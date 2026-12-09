@@ -30,7 +30,6 @@ phantom-mcp = { path = "phantom-mcp" }
 phantom-snapshot = { path = "phantom-snapshot" }
 
 anyhow = "1"
-thiserror = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
@@ -44,3 +43,18 @@ ureq = { version = "2", default-features = false, features = ["tls", "json", "gz
 rusqlite = { version = "0.39.0", features = ["bundled"] }
 dirs = "6.0.0"
 console = "0.16"
+
+# The README promises panic-free production code: clippy enforces it. Tests are
+# exempt through clippy.toml.
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+# `cfg(kani)` is set only by the Kani verifier (phantom-rules proofs); keep
+# normal cargo builds quiet.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
