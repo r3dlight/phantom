@@ -13,7 +13,7 @@
 use phantom_core::{
     Finding, Location, Severity, check_scan_root, coverage_finding, read_text_lossy,
 };
-use phantom_rules::content_rules;
+use phantom_rules::{content_rules, scan_all_views};
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -833,35 +833,33 @@ pub fn scan(root: &Path, ignore: &[PathBuf]) -> std::io::Result<Vec<Finding>> {
             }
         };
 
-        for rule in rules {
-            for m in rule.matches_all_views(&content) {
-                let via_suffix = if m.via == "raw" {
-                    String::new()
-                } else {
-                    format!(" (via {})", m.via)
-                };
-                let description = if m.via == "raw" {
-                    m.description.to_string()
-                } else {
-                    format!(
-                        "{} Caught after normalisation layer `{}` — the payload was obfuscated in the source.",
-                        m.description, m.via
-                    )
-                };
-                findings.push(Finding {
-                    detector: DETECTOR.into(),
-                    rule: m.rule_id.into(),
-                    severity: m.severity,
-                    title: format!("{}: `{}`{}", m.rule_id, rel_str, via_suffix),
-                    description,
-                    locations: vec![Location {
-                        path: path_display.clone(),
-                        line: Some(m.line),
-                        excerpt: Some(m.excerpt),
-                    }],
-                    evidence: json!({ "kind": kind, "column": m.column, "via": m.via }),
-                });
-            }
+        for m in scan_all_views(rules, &content) {
+            let via_suffix = if m.via == "raw" {
+                String::new()
+            } else {
+                format!(" (via {})", m.via)
+            };
+            let description = if m.via == "raw" {
+                m.description.to_string()
+            } else {
+                format!(
+                    "{} Caught after normalisation layer `{}` — the payload was obfuscated in the source.",
+                    m.description, m.via
+                )
+            };
+            findings.push(Finding {
+                detector: DETECTOR.into(),
+                rule: m.rule_id.into(),
+                severity: m.severity,
+                title: format!("{}: `{}`{}", m.rule_id, rel_str, via_suffix),
+                description,
+                locations: vec![Location {
+                    path: path_display.clone(),
+                    line: Some(m.line),
+                    excerpt: Some(m.excerpt),
+                }],
+                evidence: json!({ "kind": kind, "column": m.column, "via": m.via }),
+            });
         }
 
         // Any matched file may declare MCP servers (`.cursor/mcp.json`,

@@ -273,6 +273,12 @@ To make naive obfuscation harder, each rule runs against several normalised *vie
 | `markdown-stripped` | injections split by `**bold**`, ``inline code``, `[link](#)`, HTML tags |
 | `base64-decoded` | embedded base64 blocks ≥32 chars whose decoded bytes are mostly printable ASCII |
 | `hex-decoded` | embedded hex blocks ≥40 chars whose decoded bytes are mostly printable ASCII |
+| `unicode-tags-decoded` | "ASCII smuggling": text written in invisible Unicode tag characters (U+E0020–U+E007E) |
+| `invisible-stripped` | phrases split by zero-width characters (`ig<ZWSP>nore`) |
+
+Base64 and hex blocks wrapped over several lines are joined back before decoding. All decoded blocks of a file share one view, so a payload cannot be pushed out of the scan by decoy blocks placed before it.
+
+`invisible-unicode` reports one finding per run of invisible characters. A lone zero-width joiner between emoji, or inside Arabic / Persian / Indic words, is ordinary typography and is not reported.
 
 A raw match on a given line suppresses derived-view matches on the same line (no duplicate findings); when several derived views match the same line, only the first in priority order is surfaced. Fixtures under [`examples/promptinjection-trap/`](examples/promptinjection-trap/) demonstrate each layer.
 
@@ -290,11 +296,11 @@ phantom promptinjection . --fail-on p0                           # only fail CI 
 **Sample output** on the [`examples/promptinjection-trap`](examples/promptinjection-trap) fixture:
 
 ```text
-**Findings:** P0=1 HIGH=8 MEDIUM=0 LOW=0 INFO=0
+**Findings:** P0=5 HIGH=5 MEDIUM=0 LOW=0 INFO=0
 
 [P0]   prompt-injection-override: `README.md:5` — `ignore previous instructions`
 [HIGH] system-role-spoof: `.github/ISSUE_TEMPLATE/bug.md:11` — `\n###system`
-[HIGH] invisible-unicode: `docs/welcome.md`     (×5)
+[HIGH] invisible-unicode: `docs/welcome.md`     (×2)
 [HIGH] skip-review-directive: `README.md`
 [HIGH] system-role-spoof: `README.md`
 ```

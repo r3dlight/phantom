@@ -9,8 +9,8 @@
 //! parsing per language is planned in a later iteration; running these regexes
 //! on raw source gives noisy false positives.
 
-use phantom_core::{check_scan_root, coverage_finding, read_text_lossy, Finding, Location};
-use phantom_rules::content_rules;
+use phantom_core::{Finding, Location, check_scan_root, coverage_finding, read_text_lossy};
+use phantom_rules::{content_rules, scan_all_views};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -157,35 +157,33 @@ pub fn scan(root: &Path, ignore: &[PathBuf]) -> std::io::Result<Vec<Finding>> {
             }
         };
 
-        for rule in rules {
-            for m in rule.matches_all_views(&content) {
-                let via_suffix = if m.via == "raw" {
-                    String::new()
-                } else {
-                    format!(" (via {})", m.via)
-                };
-                let description = if m.via == "raw" {
-                    m.description.to_string()
-                } else {
-                    format!(
-                        "{} Caught after normalisation layer `{}` — the payload was obfuscated in the source.",
-                        m.description, m.via
-                    )
-                };
-                findings.push(Finding {
-                    detector: DETECTOR.into(),
-                    rule: m.rule_id.into(),
-                    severity: m.severity,
-                    title: format!("{}: `{}`{}", m.rule_id, rel.display(), via_suffix),
-                    description,
-                    locations: vec![Location {
-                        path: path.display().to_string(),
-                        line: Some(m.line),
-                        excerpt: Some(m.excerpt),
-                    }],
-                    evidence: json!({ "column": m.column, "via": m.via }),
-                });
-            }
+        for m in scan_all_views(rules, &content) {
+            let via_suffix = if m.via == "raw" {
+                String::new()
+            } else {
+                format!(" (via {})", m.via)
+            };
+            let description = if m.via == "raw" {
+                m.description.to_string()
+            } else {
+                format!(
+                    "{} Caught after normalisation layer `{}` — the payload was obfuscated in the source.",
+                    m.description, m.via
+                )
+            };
+            findings.push(Finding {
+                detector: DETECTOR.into(),
+                rule: m.rule_id.into(),
+                severity: m.severity,
+                title: format!("{}: `{}`{}", m.rule_id, rel.display(), via_suffix),
+                description,
+                locations: vec![Location {
+                    path: path.display().to_string(),
+                    line: Some(m.line),
+                    excerpt: Some(m.excerpt),
+                }],
+                evidence: json!({ "column": m.column, "via": m.via }),
+            });
         }
     }
 
@@ -224,9 +222,11 @@ mod tests {
         .unwrap();
         let findings = scan(&dir, &[]).unwrap();
         assert!(findings.iter().any(|f| f.rule == "non-utf8-file"));
-        assert!(findings
-            .iter()
-            .any(|f| f.rule == "prompt-injection-override"));
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "prompt-injection-override")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -239,9 +239,11 @@ mod tests {
         }
         std::fs::write(dir.join("README.md"), bytes).unwrap();
         let findings = scan(&dir, &[]).unwrap();
-        assert!(findings
-            .iter()
-            .any(|f| f.rule == "prompt-injection-override"));
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "prompt-injection-override")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
