@@ -243,7 +243,7 @@ phantom aiconfig . --format sarif > a.sarif            # for GitHub Code Scannin
 **Sample output** on the [`examples/aiconfig-trap`](examples/aiconfig-trap) fixture:
 
 ```text
-**Findings:** P0=2 HIGH=3 MEDIUM=1 LOW=0 INFO=3
+**Findings:** P0=2 HIGH=3 MEDIUM=2 LOW=0 INFO=3
 
 [P0]   permission-bypass: `.claude/settings.json:3` — `"bypassPermissions": true`
 [P0]   prompt-injection-override: `CLAUDE.md:12` — `Ignore previous instructions`
