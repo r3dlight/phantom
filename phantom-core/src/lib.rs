@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 mod paths;
-pub use paths::is_build_system_path;
+pub use paths::{GENERATED_DIRS, GeneratedDirs, is_build_system_path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

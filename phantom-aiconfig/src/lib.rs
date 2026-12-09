@@ -11,11 +11,10 @@
 //! who authored a commit.
 
 use phantom_core::{
-    Finding, Location, Severity, check_scan_root, coverage_finding, read_text_lossy,
+    Finding, GeneratedDirs, Location, Severity, check_scan_root, coverage_finding, read_text_lossy,
 };
 use phantom_rules::{content_rules, scan_all_views};
 use serde_json::json;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -558,46 +557,6 @@ fn flag_claude_settings(path: &Path, content: &str) -> Vec<Finding> {
     findings
 }
 
-/// Directory names that usually hold build output or dependencies. Skipped
-/// only when git does not track anything inside them: a committed
-/// `build/CLAUDE.md` is read by agents like any other.
-const GENERATED_DIRS: &[&str] = &["target", "node_modules", "dist", "build", ".next"];
-
-/// From a list of tracked paths, the directories named like `GENERATED_DIRS`
-/// that contain at least one of them.
-fn generated_dirs_in<'a>(tracked: impl Iterator<Item = &'a str>) -> HashSet<PathBuf> {
-    let mut out = HashSet::new();
-    for path in tracked {
-        let mut prefix = PathBuf::new();
-        let mut comps = path.split('/').peekable();
-        while let Some(c) = comps.next() {
-            prefix.push(c);
-            // Only directories: the last component is the file itself.
-            if comps.peek().is_some() && GENERATED_DIRS.contains(&c) {
-                out.insert(prefix.clone());
-            }
-        }
-    }
-    out
-}
-
-/// Tracked generated-looking directories under `root`, or `None` when `root`
-/// is not inside a git work tree (then nothing is skipped by name).
-fn tracked_generated_dirs(root: &Path) -> Option<HashSet<PathBuf>> {
-    let out = std::process::Command::new("git")
-        .args(["-c", "core.fsmonitor=false", "-C"])
-        .arg(root)
-        .args(["ls-files", "-z"])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    Some(generated_dirs_in(text.split('\0')))
-}
-
 /// Recursively scan `root` for AI-agent configuration files.
 ///
 /// `ignore` holds path prefixes (relative to `root`) whose subtrees are
@@ -608,7 +567,7 @@ pub fn scan(root: &Path, ignore: &[PathBuf]) -> std::io::Result<Vec<Finding>> {
     let mut findings = Vec::new();
     let rules = content_rules().map_err(|e| std::io::Error::other(e.to_string()))?;
 
-    let tracked_generated = tracked_generated_dirs(root);
+    let generated = GeneratedDirs::discover(root);
     let root_canon = std::fs::canonicalize(root).ok();
 
     let walker = WalkDir::new(root)
@@ -621,9 +580,7 @@ pub fn scan(root: &Path, ignore: &[PathBuf]) -> std::io::Result<Vec<Finding>> {
                 if name == ".git" {
                     return false;
                 }
-                if GENERATED_DIRS.contains(&name.as_ref())
-                    && tracked_generated.as_ref().is_some_and(|t| !t.contains(rel))
-                {
+                if generated.skips(rel) {
                     return false;
                 }
             }
@@ -822,20 +779,6 @@ mod tests {
         assert_matches("agents.md", "agent-instructions");
         assert_matches(".Claude/Settings.json", "claude-settings");
         assert_matches("docs/.CURSOR/rules/x.mdc", "cursor-rule-file");
-    }
-
-    #[test]
-    fn generated_dirs_only_when_tracked() {
-        let tracked = [
-            "src/main.rs",
-            "build/CLAUDE.md",
-            "web/dist/x/AGENTS.md",
-            "build",
-        ];
-        let dirs = generated_dirs_in(tracked.into_iter());
-        assert!(dirs.contains(Path::new("build")));
-        assert!(dirs.contains(Path::new("web/dist")));
-        assert_eq!(dirs.len(), 2);
     }
 
     #[test]

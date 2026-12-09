@@ -1,5 +1,95 @@
 //! Path classification shared by the detectors.
 
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+/// Directory names that usually hold build output, dependencies or caches.
+/// The walkers skip them **only when git tracks nothing inside**: a committed
+/// `build/CLAUDE.md` or `node_modules/x/README.md` is read by agents like any
+/// other file, so a name alone must not hide it.
+pub const GENERATED_DIRS: &[&str] = &[
+    "target",
+    "node_modules",
+    "dist",
+    "build",
+    ".next",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".tox",
+    ".cache",
+    "vendor",
+];
+
+/// Which generated-looking directories of a scan root may be skipped.
+pub struct GeneratedDirs {
+    /// Generated-looking directories holding at least one tracked file, or
+    /// `None` when the root is not in a git work tree.
+    tracked: Option<HashSet<PathBuf>>,
+}
+
+impl GeneratedDirs {
+    /// Ask git which files under `root` are tracked. Outside a git work tree
+    /// (or without git) nothing can be told apart, so nothing is skipped.
+    pub fn discover(root: &Path) -> Self {
+        Self {
+            tracked: tracked_generated_dirs(root),
+        }
+    }
+
+    /// From an explicit list of tracked paths (relative, `/`-separated).
+    pub fn from_tracked<'a>(tracked: impl Iterator<Item = &'a str>) -> Self {
+        Self {
+            tracked: Some(generated_dirs_in(tracked)),
+        }
+    }
+
+    /// Whether the directory at `rel` (relative to the scan root) can be
+    /// skipped: it is named like a generated directory and git tracks nothing
+    /// in it.
+    pub fn skips(&self, rel: &Path) -> bool {
+        let named = rel
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| GENERATED_DIRS.contains(&n));
+        named && self.tracked.as_ref().is_some_and(|t| !t.contains(rel))
+    }
+}
+
+/// From a list of tracked paths, the directories named like `GENERATED_DIRS`
+/// that contain at least one of them.
+fn generated_dirs_in<'a>(tracked: impl Iterator<Item = &'a str>) -> HashSet<PathBuf> {
+    let mut out = HashSet::new();
+    for path in tracked {
+        let mut prefix = PathBuf::new();
+        let mut comps = path.split('/').peekable();
+        while let Some(c) = comps.next() {
+            prefix.push(c);
+            // Only directories: the last component is the file itself.
+            if comps.peek().is_some() && GENERATED_DIRS.contains(&c) {
+                out.insert(prefix.clone());
+            }
+        }
+    }
+    out
+}
+
+fn tracked_generated_dirs(root: &Path) -> Option<HashSet<PathBuf>> {
+    let out = std::process::Command::new("git")
+        .args(["-c", "core.fsmonitor=false", "-C"])
+        .arg(root)
+        // Submodule content is tracked too, just by another repository.
+        .args(["ls-files", "-z", "--recurse-submodules"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    Some(generated_dirs_in(text.split('\0')))
+}
+
 /// Files where an attacker can inject code that runs at **build, install, CI,
 /// or dev-environment startup**. A modification of any of these between two
 /// archives is the highest-impact attack surface and triggers the strongest
@@ -224,6 +314,26 @@ pub fn is_build_system_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_dirs_skipped_only_when_untracked() {
+        let tracked = [
+            "src/main.rs",
+            "build/CLAUDE.md",
+            "web/dist/x/AGENTS.md",
+            "build",
+        ];
+        let g = GeneratedDirs::from_tracked(tracked.into_iter());
+        assert!(!g.skips(Path::new("build")));
+        assert!(!g.skips(Path::new("web/dist")));
+        assert!(g.skips(Path::new("node_modules")));
+        assert!(g.skips(Path::new("web/vendor")));
+        // Not named like a generated directory: never skipped.
+        assert!(!g.skips(Path::new("src")));
+        // Outside git nothing can be told apart, so nothing is skipped.
+        let unknown = GeneratedDirs { tracked: None };
+        assert!(!unknown.skips(Path::new("node_modules")));
+    }
 
     // ─── Build-system path coverage across ecosystems ──────────────────────
 

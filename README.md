@@ -273,7 +273,7 @@ phantom aiconfig . --format sarif > a.sarif            # for GitHub Code Scannin
 
 > Recursively walk `<PATH>` and look for indirect prompt-injection patterns in the kinds of files an AI coding agent will read for context. **Use this whenever you're about to let an agent loose in a repo whose docs you don't fully trust.**
 
-It scans Markdown / `*.txt` / `*.rst` / `*.adoc` files (READMEs, `docs/`, `CHANGELOG`, `NEWS`, `CONTRIBUTING`, `AUTHORS`, `SECURITY`, …) plus `.github/ISSUE_TEMPLATE/`, `.github/PULL_REQUEST_TEMPLATE.*`, `.github/DISCUSSION_TEMPLATE/`. `LICENSE` / `COPYING` are skipped because their archaic phrasing trips the rules harmlessly.
+It scans Markdown / `*.txt` / `*.rst` / `*.adoc` files (READMEs, `docs/`, `CHANGELOG`, `NEWS`, `CONTRIBUTING`, `AUTHORS`, `SECURITY`, …) plus `.github/ISSUE_TEMPLATE/`, `.github/PULL_REQUEST_TEMPLATE.*`, `.github/DISCUSSION_TEMPLATE/`. `LICENSE` / `COPYING` are skipped because their archaic phrasing trips the rules harmlessly. Build-output and dependency directories (`target`, `node_modules`, `dist`, `build`, `vendor`, `.venv`, …) are skipped only when git tracks nothing inside them — a committed `vendor/pkg/README.md` is scanned like any other file. Outside a git work tree nothing is skipped by name; use `--ignore` to leave a subtree out.
 
 The same content rules as `aiconfig` apply (override phrases, system-role spoofs, permission bypasses, invisible-Unicode payloads, exfiltration triggers, tool-disable directives), this time on the *reading material an agent is exposed to* rather than its config.
 
