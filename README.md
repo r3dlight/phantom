@@ -558,7 +558,7 @@ ORDER BY build_commits DESC;
 ## Output, exit codes, environment
 
 - `--format pretty` (default on TTY): colored, terminal-aware, hard-wrapped.
-- `--format markdown` (default when piped): GitHub-flavoured, ready for PR comments.
+- `--format markdown` (default when piped): GitHub-flavoured, ready for PR comments. Text taken from the audited material cannot act on the page it is pasted into: control and invisible characters are shown as `<U+XXXX>`, HTML/link syntax is escaped, and `@mentions`, issue references (`#123`, `owner/repo#123`) and bare URLs are put in code spans — a hostile file name cannot notify someone or plant a link in your PR comment.
 - `--format json`: structured machine-readable report.
 - `--format sarif`: SARIF 2.1.0, consumable by GitHub Code Scanning, GitLab SAST, and most aggregators (see below).
 - `--hide-info` to suppress INFO findings in pretty/markdown output (always present in JSON / SARIF).

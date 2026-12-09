@@ -624,7 +624,54 @@ fn md_text(s: &str) -> String {
         if unpaired && last {
             out.push_str("\\`");
         }
-        for c in part.chars() {
+        push_md_plain(&mut out, part);
+    }
+    out
+}
+
+/// Whether a word, left as plain text, would be turned into something live by
+/// a Markdown host: GitHub notifies `@user` / `@org/team`, cross-references
+/// `#123` / `owner/repo#123` / `GH-123` in the issue it names, and GFM
+/// autolinks bare URLs, `www.` hosts and e-mail addresses.
+fn is_live_word(word: &str) -> bool {
+    let lower = word.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let digit_after = |needle: &str| {
+        lower
+            .match_indices(needle)
+            .any(|(i, _)| bytes.get(i + needle.len()).is_some_and(u8::is_ascii_digit))
+    };
+    lower.contains('@')
+        || lower.contains("://")
+        || lower.contains("www.")
+        || lower.contains("mailto:")
+        || lower.contains("xmpp:")
+        || digit_after("#")
+        || digit_after("gh-")
+}
+
+/// Append text that sits outside any code span. The characters that open
+/// HTML, links and images are escaped; a word a host would make live (see
+/// `is_live_word`) is put in a code span of its own, the one construct no
+/// host rewrites, so a report pasted in an issue or a PR notifies nobody and
+/// links nowhere on behalf of the audited material.
+fn push_md_plain(out: &mut String, text: &str) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let ws = rest.len() - rest.trim_start().len();
+        out.push_str(&rest[..ws]);
+        rest = &rest[ws..];
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let word = &rest[..end];
+        rest = &rest[end..];
+        if is_live_word(word) {
+            // No backtick can be in here: `text` lies between two of them.
+            out.push('`');
+            out.push_str(word);
+            out.push('`');
+            continue;
+        }
+        for c in word.chars() {
             match c {
                 '<' => out.push_str("&lt;"),
                 '>' => out.push_str("&gt;"),
@@ -636,7 +683,6 @@ fn md_text(s: &str) -> String {
             }
         }
     }
-    out
 }
 
 // ─── pretty helpers ─────────────────────────────────────────────────────────
@@ -840,8 +886,8 @@ mod tests {
         assert_eq!(md_text("File `a/b.m4` differs"), "File `a/b.m4` differs");
         // Hostile text outside a span is inert.
         assert_eq!(
-            md_text("Mallory <img src=x> [x](http://e)"),
-            "Mallory &lt;img src=x&gt; \\[x\\](http://e)"
+            md_text("Mallory <img src=x> [x](javascript:e)"),
+            "Mallory &lt;img src=x&gt; \\[x\\](javascript:e)"
         );
         // A backtick in a path breaks out of the detector's span: what lands
         // outside is escaped, and no raw `<` survives anywhere outside a span.
@@ -849,6 +895,36 @@ mod tests {
         assert_eq!(out, "added: `a`&lt;b&gt;.md\\`");
         // Newlines cannot start a new block.
         assert!(!md_text("t\n# Injected heading").contains('\n'));
+    }
+
+    #[test]
+    fn markdown_text_defuses_mentions_refs_and_bare_urls() {
+        // Would notify a user and a team on GitHub.
+        assert_eq!(
+            md_text("thanks @torvalds and @acme/security!"),
+            "thanks `@torvalds` and `@acme/security!`"
+        );
+        // Would autolink, and cross-reference another repository's issue.
+        assert_eq!(
+            md_text("see https://evil.example/x, www.evil.example or acme/app#12"),
+            "see `https://evil.example/x,` `www.evil.example` or `acme/app#12`"
+        );
+        assert_eq!(md_text("mail bob@example.org"), "mail `bob@example.org`");
+        assert_eq!(md_text("fixes #7 (GH-8)"), "fixes `#7` `(GH-8)`");
+        // The word is taken whole: no half-escaped link around a live part.
+        assert_eq!(md_text("[x](http://e/@a)<@b>"), "`[x](http://e/@a)<@b>`");
+        // Ordinary text and the detectors' own spans are untouched.
+        assert_eq!(
+            md_text("3 files (#) differ in `a@b/c.m4`"),
+            "3 files (#) differ in `a@b/c.m4`"
+        );
+        // A report never contains a live mention, whatever the field.
+        let r = hostile("by @victim", "docs/@victim.md", "cc @victim");
+        for line in r.to_markdown().lines() {
+            for (i, part) in line.split('`').enumerate() {
+                assert!(i % 2 == 1 || !part.contains('@'), "live `@` in: {line}");
+            }
+        }
     }
 
     #[test]
