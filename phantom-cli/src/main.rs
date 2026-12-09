@@ -108,12 +108,14 @@ enum Commands {
         #[arg(long, value_name = "PREFIX")]
         ignore: Vec<PathBuf>,
     },
-    /// Ingest a git repository's history into SQLite and report behavioural
+    /// Read a git repository's history and report behavioural
     /// signals (build-system attraction per contributor, ...).
     Snapshot {
         /// Path to the git repository.
         repo: PathBuf,
-        /// Override the SQLite output path (defaults to `<repo>/.phantom/snapshot.db`).
+        /// Also write the ingested history to a SQLite database at this path, for
+        /// ad-hoc queries. Nothing is written by default. An existing file is only
+        /// replaced if it is a previous snapshot database.
         #[arg(long)]
         db: Option<PathBuf>,
         /// Minimum commits before a contributor's build-attraction surfaces as a finding.

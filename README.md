@@ -177,7 +177,7 @@ A real auditor's stack will pull in several of these alongside Phantom. Phantom 
 | **`aiconfig`** | Find dangerous AI-agent config files (CLAUDE.md, .mcp.json, .claude/settings.json, …). Supports a "ban AI-agent code outside `examples/`" CI policy. | **Marquee.** |
 | `promptinjection` | Find indirect prompt-injection patterns in repo docs targeting AI reviewers. Defeats common evasions (confusables, base64, ROT13, markdown) but not paraphrase. | Active. |
 | `mcp-audit` | Audit MCP server configs and (optionally) live-enumerate their tools. | Competent peer; deeper MCP audit lives in [mcp-scan](https://github.com/invariantlabs-ai/mcp-scan) et al. |
-| `snapshot` | Ingest git history into SQLite, surface contributors over-concentrated on build files. Default scoring is relative to the repo's own distribution; a shape filter suppresses maintainers who mix code with build changes. | **Experimental.** Useful for human review of an unfamiliar repo. Thresholds not yet calibrated across a large corpus, so keep out of hard CI gates. |
+| `snapshot` | Read git history, surface contributors over-concentrated on build files. Default scoring is relative to the repo's own distribution; a shape filter suppresses maintainers who mix code with build changes. | **Experimental.** Useful for human review of an unfamiliar repo. Thresholds not yet calibrated across a large corpus, so keep out of hard CI gates. |
 
 ## Commands
 
@@ -488,9 +488,9 @@ Run inside a sandbox.
 
 ### `phantom snapshot <REPO>` &nbsp;&nbsp;_(experimental)_
 
-> Ingest a git repository's full history into SQLite and surface contributors whose build-system footprint is anomalous *for this codebase*. **Use this before you trust an unfamiliar repo.** It's a starting point for a reviewer, not a verdict. The detector is still tagged experimental because the default thresholds aren't calibrated against a large corpus yet, so **don't wire it into a hard CI gate**; the dominant noise sources of v0.1 are mitigated.
+> Read a git repository's full history and surface contributors whose build-system footprint is anomalous *for this codebase*. **Use this before you trust an unfamiliar repo.** It's a starting point for a reviewer, not a verdict. The detector is still tagged experimental because the default thresholds aren't calibrated against a large corpus yet, so **don't wire it into a hard CI gate**; the dominant noise sources of v0.1 are mitigated.
 
-The detector shells out to `git log --no-merges --all`, writes every commit and its touched files into SQLite at `<REPO>/.phantom/snapshot.db`, and computes per-contributor stats: total commits, build-touching commits, **build-only** commits (touched no other files), tenure, build-attraction.
+The detector shells out to `git log --no-merges --all`, and computes per-contributor stats in memory: total commits, build-touching commits, **build-only** commits (touched no other files), tenure, build-attraction.
 
 *Build-system attraction* is the share of a contributor's commits touching `*.m4` / `configure.ac` / `*.am` / `build.rs` / `CMakeLists.txt` / `Makefile` / `.github/workflows/`. With the default `--mode auto`:
 
@@ -505,7 +505,7 @@ phantom snapshot .                                  # current repo, default mode
 phantom snapshot ~/code/upstream                    # any cloned repo
 phantom snapshot . --min-commits 20                 # only contributors with ≥ 20 commits
 phantom snapshot . --mode absolute --high-attraction 0.4   # legacy v0.1 behaviour
-phantom snapshot . --db /tmp/snap.db                # custom DB path
+phantom snapshot . --db /tmp/snap.db                # also keep the history as SQLite
 ```
 
 The summary finding's evidence carries the regime that was applied (`relative` or `absolute`) and the relevant statistics: median + MAD when relative, the absolute thresholds when absolute. Each per-contributor finding includes `n_build_only_commits`, `build_only_ratio`, and (in relative mode) the `z_score`.
@@ -526,7 +526,7 @@ The summary finding's evidence carries the regime that was applied (`relative` o
 
 A legitimate build maintainer who edits `Makefile` alongside the code they touch is filtered out by the shape rule (their `build_only_ratio` falls below 0.6); the noisy v0.1 finding does not fire.
 
-The SQLite database is queryable directly:
+Nothing is written to the audited repository. With `--db <PATH>` the ingested history is also saved as a SQLite database you can query directly (an existing file is only replaced if it is a previous snapshot database):
 
 ```sql
 SELECT author_email,
@@ -662,7 +662,7 @@ phantom:
 | `phantom-tarball` | Release tarball ↔ git archive diff, build-system content scan. |
 | `phantom-fetch` | GitHub Releases downloader (caching, optional `GITHUB_TOKEN`). |
 | `phantom-mcp` | Static and live (JSON-RPC) MCP server audit. |
-| `phantom-snapshot` | Git-history → SQLite ingestion, per-contributor build-attraction. |
+| `phantom-snapshot` | Git-history ingestion (optional SQLite export), per-contributor build-attraction. |
 | `phantom-cli` | The `phantom` binary (clap subcommands). |
 
 Production code is **panic-free** (no `unwrap` / `expect` / `panic!` / `unreachable!` outside `#[cfg(test)]`). Static rule patterns are validated by the test suite; first-call compilation surfaces as a `Result` error, not a panic.
