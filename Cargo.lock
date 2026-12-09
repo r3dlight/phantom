@@ -578,6 +578,7 @@ name = "phantom-aiconfig"
 version = "0.2.0"
 dependencies = [
  "phantom-core",
+ "phantom-mcp",
  "phantom-rules",
  "serde_json",
  "walkdir",
@@ -625,6 +626,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "phantom-core",
+ "phantom-rules",
  "serde",
  "serde_json",
 ]

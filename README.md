@@ -453,9 +453,9 @@ $ phantom tarball-diff \
 
 > Audit a `.mcp.json` (or `claude_desktop_config.json`). **Use this before you let any project install MCP servers in your dev environment.** Installing an MCP server is the moral equivalent of granting `postinstall`-script powers to an agent.
 
-**Static mode (default):** parses the config, flags concerns per-server: shell-as-entrypoint, plaintext-HTTP transport, `--no-sandbox` / `--insecure` flags, `curl … | bash` boot, secret-like env keys (`*TOKEN*`, `*KEY*`, `*SECRET*`), node `eval` / python `-c` modes, and remote URLs as args.
+**Static mode (default):** parses the config, flags concerns per-server: shell-as-entrypoint, plaintext-HTTP transport, `--no-sandbox` / `--insecure` flags, `curl … | bash` boot, secret-like env keys (`*TOKEN*`, `*KEY*`, `*SECRET*`), node `eval` / python `-c` modes, and remote URLs as args. A server whose only concern is a forwarded secret (the normal way to hand a token to a legitimate server) stays MEDIUM; any other concern makes it HIGH. `phantom aiconfig` applies the same check to every MCP config it finds.
 
-**Live mode (`--live --server <NAME>`):** spawns the named server, runs the MCP JSON-RPC handshake (`initialize` → `tools/list` → `resources/list` → `prompts/list`), and classifies each enumerated tool by risk: `shell-execution`, `filesystem-write`, `filesystem-read`, `network-fetch`, `secret-access`, `destructive`. ⚠ **Live spawns the server**, which by definition is the code you are trying to evaluate. Run inside a sandbox (firejail, docker, gVisor).
+**Live mode (`--live --server <NAME>`):** spawns the named server, runs the MCP JSON-RPC handshake (`initialize` → `tools/list` → `resources/list` → `prompts/list`), and classifies each enumerated tool by risk: `shell-execution`, `filesystem-write`, `filesystem-read`, `network-fetch`, `secret-access`, `destructive`. The server's instructions and every tool, prompt and resource description are also run through the prompt-injection rules (all normalisation views) — these strings are fed to the model as-is. The server is spawned with a minimal environment plus the `env` block of its config, so your shell's secrets are not handed to it. ⚠ **Live spawns the server**, which by definition is the code you are trying to evaluate. Run inside a sandbox (firejail, docker, gVisor).
 
 ```sh
 # Static audit of a project's MCP config:

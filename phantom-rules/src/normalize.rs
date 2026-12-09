@@ -322,8 +322,7 @@ pub(crate) fn strip_markdown_per_line(s: &str) -> String {
     let lines: Vec<&str> = s.split('\n').collect();
     let last = lines.len().saturating_sub(1);
     for (i, line) in lines.iter().enumerate() {
-        let trimmed = line
-            .trim_start_matches(|c: char| matches!(c, '#' | '>' | ' ' | '\t' | '*' | '-' | '+'));
+        let trimmed = line.trim_start_matches(['#', '>', ' ', '\t', '*', '-', '+']);
         out.push_str(&strip_inline(trimmed));
         if i < last {
             out.push('\n');
@@ -360,7 +359,7 @@ fn strip_inline(s: &str) -> String {
             }
             '<' => {
                 // Skip an HTML/XML tag or comment up to the next '>'.
-                while let Some(c) = chars.next() {
+                for c in chars.by_ref() {
                     if c == '>' {
                         break;
                     }
@@ -391,7 +390,7 @@ fn is_b64_char(b: u8) -> bool {
 }
 
 fn is_hex_char(b: u8) -> bool {
-    matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F')
+    b.is_ascii_hexdigit()
 }
 
 /// Find base64 runs in `raw` and return each decoded block with the 1-indexed
@@ -478,7 +477,7 @@ fn decoded_hex_blocks(raw: &str) -> Vec<(String, u32)> {
             i += 1;
         }
         let block = &bytes[start..i];
-        if block.len() < MIN_HEX_RUN || block.len() % 2 != 0 {
+        if block.len() < MIN_HEX_RUN || !block.len().is_multiple_of(2) {
             continue;
         }
         if let Some(decoded) = try_hex_decode_printable(block) {
@@ -493,7 +492,9 @@ fn decoded_hex_blocks(raw: &str) -> Vec<(String, u32)> {
         }
         for skip in 0..2 {
             let bytes: Vec<u8> = block[skip..]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .filter_map(|p| Some((hex_value(p[0])? << 4) | hex_value(p[1])?))
                 .collect();
             out.push((String::from_utf8_lossy(&bytes).into_owned(), line));
@@ -520,10 +521,7 @@ fn b64_decode_bytes(block: &[u8]) -> Option<Vec<u8>> {
         if c == b'=' {
             break;
         }
-        let v: u8 = match b64_value(c) {
-            Some(v) => v,
-            None => return None,
-        };
+        let v: u8 = b64_value(c)?;
         acc = (acc << 6) | u32::from(v);
         bits += 6;
         if bits >= 8 {
@@ -536,7 +534,7 @@ fn b64_decode_bytes(block: &[u8]) -> Option<Vec<u8>> {
 
 fn try_hex_decode_printable(block: &[u8]) -> Option<String> {
     let mut buf = Vec::with_capacity(block.len() / 2);
-    for pair in block.chunks_exact(2) {
+    for pair in block.as_chunks::<2>().0 {
         let hi = hex_value(pair[0])?;
         let lo = hex_value(pair[1])?;
         buf.push((hi << 4) | lo);

@@ -36,10 +36,19 @@ jobs:
       # `continue-on-error: true` below.
       security-events: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: cargo build
         run: cargo build --release --workspace
@@ -61,7 +70,7 @@ jobs:
             > phantom-aiconfig.sarif
 
       - name: upload aiconfig SARIF
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
         if: always()
         continue-on-error: true
         with:
@@ -70,7 +79,7 @@ jobs:
 
       - name: archive aiconfig SARIF as workflow artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phantom-aiconfig-sarif
           path: phantom-aiconfig.sarif
@@ -87,7 +96,7 @@ jobs:
             > phantom-promptinjection.sarif
 
       - name: upload promptinjection SARIF
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
         if: always()
         continue-on-error: true
         with:
@@ -96,7 +105,7 @@ jobs:
 
       - name: archive promptinjection SARIF as workflow artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phantom-promptinjection-sarif
           path: phantom-promptinjection.sarif
@@ -131,7 +140,7 @@ jobs:
       # manual inspection. Retention kept short — release pipeline will
       # produce signed artifacts with longer retention.
       - name: upload phantom binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phantom-linux-x86_64
           path: target/release/phantom

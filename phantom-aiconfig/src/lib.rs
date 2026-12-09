@@ -337,115 +337,28 @@ fn match_path(rel: &str) -> Option<(&'static str, &'static str)> {
 /// installing an MCP server is the moral equivalent of granting `postinstall`
 /// script powers to the project's tooling.
 fn flag_mcp_servers(path: &Path, content: &str) -> Vec<Finding> {
-    let mut findings = vec![];
-    let json_value: serde_json::Value = match serde_json::from_str(content) {
-        Ok(v) => v,
-        Err(_) => return findings,
+    let Ok(json_value) = serde_json::from_str::<serde_json::Value>(content) else {
+        return vec![];
     };
-
-    // `mcpServers` (Claude, Cursor, Gemini, …), `servers` (VS Code),
-    // `context_servers` (Zed).
-    let servers = json_value
-        .get("mcpServers")
-        .or_else(|| json_value.get("servers"))
-        .or_else(|| json_value.get("context_servers"));
-    let Some(serde_json::Value::Object(map)) = servers else {
-        return findings;
-    };
-
-    for (name, cfg) in map {
-        let command = cfg.get("command").and_then(|v| v.as_str()).unwrap_or("");
-        let args: Vec<String> = cfg
-            .get("args")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.as_str())
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let env_keys: Vec<String> = cfg
-            .get("env")
-            .and_then(|v| v.as_object())
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
-        let url = cfg.get("url").and_then(|v| v.as_str()).map(String::from);
-        let transport = cfg
-            .get("transport")
-            .and_then(|v| v.as_str())
-            .map(String::from);
-
-        let mut concerns: Vec<&'static str> = vec![];
-        let lc = command.to_ascii_lowercase();
-        let basename_lc = lc.rsplit('/').next().unwrap_or(&lc).to_string();
-        if matches!(
-            basename_lc.as_str(),
-            "sh" | "bash" | "zsh" | "ksh" | "dash" | "ash" | "fish"
-        ) {
-            concerns.push("shell-as-entrypoint");
-        }
-        if matches!(basename_lc.as_str(), "curl" | "wget") {
-            concerns.push("network-fetch-on-launch");
-        }
-        if args
-            .iter()
-            .any(|a| a.starts_with("http://") || a.starts_with("https://"))
-        {
-            concerns.push("network-url-as-arg");
-        }
-        if args.iter().any(|a| {
-            a.contains("--allow-all") || a.contains("--no-sandbox") || a.contains("--insecure")
-        }) {
-            concerns.push("sandbox-or-tls-disabled");
-        }
-        if args
-            .iter()
-            .any(|a| a.contains("| bash") || a.contains("|sh") || a.contains("| sh"))
-        {
-            concerns.push("piped-curl-bash");
-        }
-        if let Some(u) = &url {
-            if u.starts_with("http://") {
-                concerns.push("plaintext-http-transport");
-            }
-        }
-
-        let severity = if concerns.is_empty() {
-            Severity::Medium
-        } else {
-            Severity::High
-        };
-
-        findings.push(Finding {
+    // Same analysis as `phantom mcp-audit` (one implementation, in
+    // `phantom-mcp`).
+    phantom_mcp::server_entries(&json_value)
+        .into_iter()
+        .map(|entry| Finding {
             detector: DETECTOR.into(),
             rule: "mcp-server-entry".into(),
-            severity,
-            title: format!("MCP server `{}` declared", name),
+            severity: entry.severity(),
+            title: format!("MCP server `{}` declared", entry.name),
             description: format!(
                 "MCP servers granted to a project apply to anyone running the project's agent. \
                  Treat this as installing a binary with shell access. \
                  Concerns: {}",
-                if concerns.is_empty() {
-                    "none beyond the install itself".to_string()
-                } else {
-                    concerns.join(", ")
-                }
+                entry.concerns_text()
             ),
             locations: vec![Location::path(path.display().to_string())],
-            evidence: json!({
-                "name": name,
-                "command": command,
-                "args": args,
-                "env_keys": env_keys,
-                "url": url,
-                "transport": transport,
-                "concerns": concerns,
-            }),
-        });
-    }
-
-    findings
+            evidence: entry.evidence(),
+        })
+        .collect()
 }
 
 /// Shell fragments that fetch or decode code at run time.
@@ -693,8 +606,7 @@ fn tracked_generated_dirs(root: &Path) -> Option<HashSet<PathBuf>> {
 pub fn scan(root: &Path, ignore: &[PathBuf]) -> std::io::Result<Vec<Finding>> {
     check_scan_root(root)?;
     let mut findings = Vec::new();
-    let rules = content_rules()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    let rules = content_rules().map_err(|e| std::io::Error::other(e.to_string()))?;
 
     let tracked_generated = tracked_generated_dirs(root);
     let root_canon = std::fs::canonicalize(root).ok();

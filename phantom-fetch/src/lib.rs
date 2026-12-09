@@ -20,7 +20,7 @@
 //! Honours `GITHUB_TOKEN` for higher rate limits on the GitHub paths but
 //! never requires it. Cache layout: `$XDG_CACHE_HOME/phantom/<scheme>/...`.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::Value;
 use std::fs::{self, File};
@@ -133,7 +133,9 @@ impl FromStr for ReleaseSpec {
     fn from_str(s: &str) -> Result<Self> {
         match s.parse::<PackageSpec>()? {
             PackageSpec::GitHub { owner, repo, tag } => Ok(Self { owner, repo, tag }),
-            _ => bail!("expected a github spec; for npm/pypi/crates use `phantom_fetch::download(PackageSpec…)`"),
+            _ => bail!(
+                "expected a github spec; for npm/pypi/crates use `phantom_fetch::download(PackageSpec…)`"
+            ),
         }
     }
 }
@@ -177,10 +179,8 @@ fn github_auth_header() -> Option<String> {
 
 fn api_get(agent: &ureq::Agent, url: &str, github_auth: bool) -> Result<ureq::Response> {
     let mut req = agent.get(url).set("Accept", "application/json");
-    if github_auth {
-        if let Some(auth) = github_auth_header() {
-            req = req.set("Authorization", &auth);
-        }
+    if github_auth && let Some(auth) = github_auth_header() {
+        req = req.set("Authorization", &auth);
     }
     let resp = req.call().with_context(|| format!("GET {}", url))?;
     Ok(resp)
@@ -191,10 +191,8 @@ fn download_to(agent: &ureq::Agent, url: &str, dest: &Path, github_auth: bool) -
         fs::create_dir_all(parent)?;
     }
     let mut req = agent.get(url);
-    if github_auth {
-        if let Some(auth) = github_auth_header() {
-            req = req.set("Authorization", &auth);
-        }
+    if github_auth && let Some(auth) = github_auth_header() {
+        req = req.set("Authorization", &auth);
     }
     let resp = req.call().with_context(|| format!("GET {}", url))?;
     let mut reader = resp.into_reader();
@@ -242,16 +240,11 @@ fn parse_github_url(url: &str) -> Option<(String, String)> {
         a
     } else if let Some(a) = url.strip_prefix("github.com/") {
         a
-    } else if let Some(a) = url.strip_prefix("git@github.com:") {
-        a
     } else {
-        return None;
+        url.strip_prefix("git@github.com:")?
     };
     let (owner, rest) = after.split_once('/')?;
-    let repo = rest
-        .split(|c: char| c == '/' || c == '#' || c == '?')
-        .next()?
-        .trim_end_matches(".git");
+    let repo = rest.split(['/', '#', '?']).next()?.trim_end_matches(".git");
     if owner.is_empty() || repo.is_empty() {
         return None;
     }
@@ -549,10 +542,10 @@ fn download_pypi(package: &str, version: Option<&str>) -> Result<DownloadedRelea
                 }
             }
             for v in map.values() {
-                if let Some(s) = v.as_str() {
-                    if s.contains("github.com/") {
-                        return Some(s.into());
-                    }
+                if let Some(s) = v.as_str()
+                    && s.contains("github.com/")
+                {
+                    return Some(s.into());
                 }
             }
         }

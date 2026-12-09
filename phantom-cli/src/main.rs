@@ -156,6 +156,8 @@ enum Commands {
         #[arg(long, default_value_t = 10)]
         timeout_secs: u64,
     },
+    // The indentation below is the layout of `--help`, not a Markdown list.
+    #[allow(clippy::doc_overindented_list_items)]
     /// Diff a `git archive` output against a release tarball, OR diff two
     /// releases of the same package. Flags divergent files. The XZ Utils
     /// backdoor (CVE-2024-3094) is the canonical instance of this attack.

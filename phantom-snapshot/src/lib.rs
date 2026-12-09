@@ -14,6 +14,9 @@
 //! build-system files on its own, so the signal is largely AI-immune.
 
 use anyhow::{Context, Result, anyhow, bail};
+/// What counts as a build-system file: the definition shared with
+/// `phantom-tarball`.
+pub use phantom_core::is_build_system_path;
 use phantom_core::{Finding, Location, Severity};
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -188,11 +191,11 @@ pub fn snapshot(repo: &Path, opts: Options) -> Result<SnapshotReport> {
 /// database (its tables are then replaced). Anything else is left alone and
 /// reported as an error: `--db` must never destroy an unrelated file.
 fn write_db(db_path: &Path, commits: &[CommitRecord]) -> Result<()> {
-    if let Some(parent) = db_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
-        }
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
     }
     let existing = std::fs::metadata(db_path)
         .map(|m| m.len() > 0)
@@ -743,35 +746,6 @@ fn aggregate_contributors(commits: &[CommitRecord]) -> Vec<ContributorStats> {
         })
     });
     out
-}
-
-/// Mirror of `phantom_tarball::is_build_system_path`. Duplicated in v0.x to
-/// keep the dependency graph shallow; will be lifted to a shared util once a
-/// third detector needs it.
-pub fn is_build_system_path(path: &str) -> bool {
-    let bn = path.rsplit('/').next().unwrap_or(path);
-    if bn == "configure.ac" || bn == "configure.in" {
-        return true;
-    }
-    if bn.ends_with(".m4") || bn.ends_with(".am") {
-        return true;
-    }
-    if path.starts_with("m4/") || path.contains("/m4/") {
-        return true;
-    }
-    if bn == "build.rs" {
-        return true;
-    }
-    if bn == "CMakeLists.txt" || bn.ends_with(".cmake") {
-        return true;
-    }
-    if bn == "Makefile" || bn.ends_with("/Makefile") {
-        return true;
-    }
-    if path.starts_with(".github/workflows/") {
-        return true;
-    }
-    false
 }
 
 #[cfg(test)]

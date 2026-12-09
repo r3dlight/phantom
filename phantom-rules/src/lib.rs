@@ -68,10 +68,10 @@ impl ContentRule {
         // Byte offset of the start of each line, built on the first match.
         let mut line_starts: Option<Vec<usize>> = None;
         for m in self.pattern.find_iter(&view.text) {
-            if let Some(keep) = self.keep {
-                if !keep(&view.text, m.start(), m.end()) {
-                    continue;
-                }
+            if let Some(keep) = self.keep
+                && !keep(&view.text, m.start(), m.end())
+            {
+                continue;
             }
             let starts = line_starts.get_or_insert_with(|| {
                 std::iter::once(0)

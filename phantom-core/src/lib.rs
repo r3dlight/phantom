@@ -2,6 +2,9 @@ use console::{Term, style};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+mod paths;
+pub use paths::is_build_system_path;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -60,12 +63,14 @@ pub fn read_text_lossy(path: &std::path::Path) -> std::io::Result<(String, bool)
     let bytes = std::fs::read(path)?;
     let utf16 = |be: bool| {
         let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| {
                 if be {
-                    u16::from_be_bytes([p[0], p[1]])
+                    u16::from_be_bytes(*p)
                 } else {
-                    u16::from_le_bytes([p[0], p[1]])
+                    u16::from_le_bytes(*p)
                 }
             })
             .collect();
@@ -606,7 +611,7 @@ fn md_text(s: &str) -> String {
     }
     let parts: Vec<&str> = flat.split('`').collect();
     // An odd number of backticks leaves the last one unpaired: literal text.
-    let unpaired = parts.len() % 2 == 0;
+    let unpaired = parts.len().is_multiple_of(2);
     let mut out = String::with_capacity(flat.len() + 16);
     for (i, part) in parts.iter().enumerate() {
         let last = i + 1 == parts.len();

@@ -68,10 +68,10 @@ fn is_target_file(rel: &Path) -> bool {
         return false;
     }
 
-    if let Some(ext) = rel.extension().and_then(|e| e.to_str()) {
-        if TEXT_EXTENSIONS.iter().any(|t| t.eq_ignore_ascii_case(ext)) {
-            return true;
-        }
+    if let Some(ext) = rel.extension().and_then(|e| e.to_str())
+        && TEXT_EXTENSIONS.iter().any(|t| t.eq_ignore_ascii_case(ext))
+    {
+        return true;
     }
 
     if TEXT_BASENAMES.iter().any(|b| b == &stem_lc) {
@@ -80,14 +80,9 @@ fn is_target_file(rel: &Path) -> bool {
 
     // GitHub special template paths (e.g. ISSUE_TEMPLATE may contain extensionless files).
     let rel_str = rel.to_string_lossy().replace('\\', "/");
-    if rel_str.contains(".github/ISSUE_TEMPLATE/")
+    rel_str.contains(".github/ISSUE_TEMPLATE/")
         || rel_str.contains(".github/PULL_REQUEST_TEMPLATE")
         || rel_str.contains(".github/DISCUSSION_TEMPLATE/")
-    {
-        return true;
-    }
-
-    false
 }
 
 /// Recursively scan `root` for indirect prompt-injection patterns in
@@ -96,8 +91,7 @@ fn is_target_file(rel: &Path) -> bool {
 pub fn scan(root: &Path, ignore: &[PathBuf]) -> std::io::Result<Vec<Finding>> {
     check_scan_root(root)?;
     let mut findings = Vec::new();
-    let rules = content_rules()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    let rules = content_rules().map_err(|e| std::io::Error::other(e.to_string()))?;
 
     let walker = WalkDir::new(root)
         .follow_links(false)

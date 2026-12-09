@@ -98,13 +98,14 @@ jobs:
             shell: pwsh
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-${{ matrix.target }}
           # Skip cache save on Windows: Swatinem/rust-cache's tar-based save
@@ -166,7 +167,7 @@ jobs:
           Get-Content "$stage.zip.sha256"
 
       - name: SLSA build-provenance attestation
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: |
             phantom-${{ needs.resolve.outputs.tag }}-${{ matrix.target }}.tar.gz
@@ -174,7 +175,7 @@ jobs:
           # subject-path globs that don't match are ignored, so this
           # works for both unix (.tar.gz) and windows (.zip) archives.
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phantom-${{ matrix.target }}
           path: |
@@ -192,10 +193,10 @@ jobs:
     permissions:
       contents: write   # to create the release and upload assets
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: download artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
