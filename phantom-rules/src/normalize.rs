@@ -533,17 +533,23 @@ fn b64_decode_bytes(block: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn try_hex_decode_printable(block: &[u8]) -> Option<String> {
+    let s = String::from_utf8(hex_decode_bytes(block)?).ok()?;
+    if !is_mostly_printable(&s) {
+        return None;
+    }
+    Some(s)
+}
+
+/// Decode a run of hex digits, two per byte (a trailing odd digit is
+/// dropped). `None` only if a byte outside the alphabet is met.
+fn hex_decode_bytes(block: &[u8]) -> Option<Vec<u8>> {
     let mut buf = Vec::with_capacity(block.len() / 2);
     for pair in block.as_chunks::<2>().0 {
         let hi = hex_value(pair[0])?;
         let lo = hex_value(pair[1])?;
         buf.push((hi << 4) | lo);
     }
-    let s = String::from_utf8(buf).ok()?;
-    if !is_mostly_printable(&s) {
-        return None;
-    }
-    Some(s)
+    Some(buf)
 }
 
 /// Decode a single base64 character to its 6-bit value. `=` (padding) and any
@@ -666,24 +672,38 @@ mod kani_proofs {
         }
     }
 
-    /// `try_hex_decode_printable` never panics on any input, and when it returns
-    /// a string the decoded byte length is exactly half the (even) block length.
+    // The two decoders are proven on the byte level (`*_decode_bytes`), which
+    // is all of our own arithmetic. What `try_*_decode_printable` adds on top
+    // is the standard library's UTF-8 validation and `chars().count()`: under
+    // symbolic input those do not terminate in any reasonable time, and they
+    // are not ours to prove.
+
+    /// `hex_decode_bytes` never panics on any input, and when it decodes, the
+    /// output is exactly half the block (a trailing odd digit is dropped).
     #[kani::proof]
-    #[kani::unwind(11)]
+    #[kani::unwind(6)]
     fn hex_decode_no_panic() {
-        let block: [u8; 4] = kani::any();
-        if let Some(s) = try_hex_decode_printable(&block) {
-            assert_eq!(s.len(), block.len() / 2);
+        let block: [u8; 9] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= block.len());
+        if let Some(bytes) = hex_decode_bytes(&block[..len]) {
+            assert_eq!(bytes.len(), len / 2);
         }
     }
 
-    /// `try_b64_decode_printable` never panics on any input (no overflow in the
-    /// 6-bit bit-accumulator, no out-of-bounds push).
+    /// `b64_decode_bytes` never panics on any input (no overflow in the 6-bit
+    /// accumulator, no underflow of the bit counter), and never yields more
+    /// than 3 bytes per 4 characters. Eight characters cover two full turns of
+    /// the accumulator.
     #[kani::proof]
-    #[kani::unwind(11)]
+    #[kani::unwind(10)]
     fn b64_decode_no_panic() {
-        let block: [u8; 4] = kani::any();
-        let _ = try_b64_decode_printable(&block);
+        let block: [u8; 8] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= block.len());
+        if let Some(bytes) = b64_decode_bytes(&block[..len]) {
+            assert!(bytes.len() <= len * 3 / 4);
+        }
     }
 }
 
